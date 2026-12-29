@@ -159,7 +159,7 @@
 
 <!-- 中央ペイン: 地図 -->
 <div style="flex:1; position:relative; height:100%;">
-  <div id="mapBanner">② 番号を入力してEnterを押すか、地図上の赤い枠をクリックしてリンクしてください</div>
+  <div id="mapBanner">② 番号を入力してEnterを押すか、地図上の赤い枠・緑の確定追加枠をクリックしてリンクしてください</div>
   <div id="singleDlBanner">単体DLモード：クリックしたポリゴンのKMLをダウンロードします</div>
   <div id="snapIndicator">◎ 既存KMLレイヤにスナップ中</div>
   <div id="map" style="width:100%; height:100%;"></div>
@@ -688,7 +688,7 @@ function setMode(mode) {
 
 document.getElementById('modeRefPdf').addEventListener('click', () => setMode('ref_pdf'));
 document.getElementById('modeLinkKml').addEventListener('click', () => {
-  if (placemarkMeta.length === 0) return alert('右パネルから既存KMLファイルを読み込んでください。');
+  if (placemarkMeta.length === 0 && committedItems.length === 0) return alert('右パネルから既存KMLファイルを読み込んでください。');
   setMode('link_kml');
 });
 document.getElementById('modeInset').addEventListener('click', () => {
@@ -696,13 +696,42 @@ document.getElementById('modeInset').addEventListener('click', () => {
   setMode('inset');
 });
 
+function getAllReferenceCandidates() {
+  const kmlList = placemarkMeta.map(m => ({
+    refKey: `kml:${m.index}`,
+    source: 'kml',
+    pmIndex: m.index,
+    name: m.name,
+    displayName: m.name,
+    kubu: m.kubu,
+    bang: m.bang,
+    baseCorners: m.baseCorners
+  }));
+  const commitList = committedItems.map(it => {
+    const label = getCommittedItemLabel(it);
+    return {
+      refKey: `commit:${it.id}`,
+      source: 'commit',
+      commitId: it.id,
+      pmIndex: it.pmIndex,
+      name: label,
+      displayName: `[確定追加] ${label}`,
+      kubu: it.newKubu || '',
+      bang: it.newBang || '',
+      baseCorners: it.points
+    };
+  });
+  return [...kmlList, ...commitList];
+}
+
 function updateLinkBadge() {
   const el = document.getElementById('linkInfo');
+  const refName = linkedRefMeta ? (linkedRefMeta.displayName || linkedRefMeta.name) : '';
   if (refPdfRect && linkedRefMeta) {
-    el.innerHTML = `基準リンク完了: <b>${linkedRefMeta.name}</b> と連動中`;
+    el.innerHTML = `基準リンク完了: <b>${refName}</b> と連動中`;
     el.style.background = '#ebfbee'; el.style.color = '#2b8a3e'; el.style.borderColor = '#b2f2bb';
   } else if (!refPdfRect && linkedRefMeta) {
-    el.innerHTML = `KML枠 <b>${linkedRefMeta.name}</b> 選択済 → <b>①でPDF側の外枠を囲んでください</b>`;
+    el.innerHTML = `KML枠 <b>${refName}</b> 選択済 → <b>①でPDF側の外枠を囲んでください</b>`;
     el.style.background = '#fff3bf'; el.style.color = '#e67700'; el.style.borderColor = '#ffd43b';
   } else if (refPdfRect && !linkedRefMeta) {
     el.innerHTML = `PDF外枠 選択済 → <b>番号検索(Enter)または地図クリックでKML枠をリンク</b>`;
@@ -713,28 +742,37 @@ function updateLinkBadge() {
   }
 }
 
-function applyReferenceLink(pmIndex, zoomTo = true) {
-  const meta = placemarkMeta.find(m => m.index === Number(pmIndex));
+function applyReferenceLink(refKeyOrPmIndex, zoomTo = true) {
+  const rawKey = String(refKeyOrPmIndex);
+  const key = (rawKey.startsWith('kml:') || rawKey.startsWith('commit:')) ? rawKey : `kml:${rawKey}`;
+  const meta = getAllReferenceCandidates().find(m => m.refKey === key);
   if (!meta) return alert('該当するKML枠が見つかりません。');
 
   linkedRefMeta = meta;
   linkedRefLayer.clearLayers();
   const poly = L.polygon(meta.baseCorners.map(p => [p.lat, p.lon]), {
     color: '#7048e8', weight: 4, fillColor: '#7950f2', fillOpacity: 0.24, interactive: false
-  }).bindTooltip(`基準リンク中: ${meta.name}`).addTo(linkedRefLayer);
+  }).bindTooltip(`基準リンク中: ${meta.displayName}`).addTo(linkedRefLayer);
 
   if (zoomTo) map.fitBounds(poly.getBounds().pad(1.2));
 
-  document.getElementById('quickLinkSelect').value = meta.index;
-  document.getElementById('sideLinkSelect').value = meta.index;
+  [document.getElementById('quickLinkSelect'), document.getElementById('sideLinkSelect')].forEach(sel => {
+    if ([...sel.options].some(o => o.value === meta.refKey)) sel.value = meta.refKey;
+  });
 
-  selectTargetPlacemark(meta.index, false);
+  if (meta.pmIndex !== undefined && meta.pmIndex !== null) {
+    selectTargetPlacemark(meta.pmIndex, false);
+  }
+  if (meta.source === 'commit' && meta.kubu) {
+    document.getElementById('newKubu').value = meta.kubu;
+    updateNewNamePreview();
+  }
   updateLinkBadge();
   drawPdfAnnotations();
 
   if (!refPdfRect) {
     setMode('ref_pdf');
-    document.getElementById('pdfStatus').textContent = `KML枠「${meta.name}」をリンク先に指定しました！続いてPDF上で「${meta.name}」の外枠（1ページ）をドラッグで囲んでください。`;
+    document.getElementById('pdfStatus').textContent = `KML枠「${meta.displayName}」をリンク先に指定しました！続いてPDF上で「${meta.name}」の外枠（1ページ）をドラッグで囲んでください。`;
   } else {
     if (insetRect) projectInsetByLinkedReference();
     setMode('inset');
@@ -745,10 +783,10 @@ function filterReferenceCandidates(kubuFilter, queryText) {
   const q = queryText.trim().toLowerCase();
   const terms = q.split(/[\s_]+/).filter(Boolean);
 
-  let list = placemarkMeta.filter(m => {
+  let list = getAllReferenceCandidates().filter(m => {
     if (kubuFilter && m.kubu !== kubuFilter) return false;
     if (terms.length === 0) return true;
-    const targetStr = `${m.name} ${m.kubu} ${m.bang}`.toLowerCase();
+    const targetStr = `${m.displayName} ${m.name} ${m.kubu} ${m.bang}`.toLowerCase();
     return terms.every(t => targetStr.includes(t));
   });
 
@@ -784,24 +822,26 @@ function syncLinkSearchUI(source) {
     }
     matches.forEach(m => {
       const opt = document.createElement('option');
-      opt.value = m.index; opt.textContent = m.name;
+      opt.value = m.refKey; opt.textContent = m.displayName;
       sel.appendChild(opt);
     });
-    if (!qInput.value.trim() && matches.some(m => String(m.index) === String(prev))) sel.value = prev;
-    else sel.value = matches[0].index;
+    if (!qInput.value.trim() && matches.some(m => m.refKey === prev)) sel.value = prev;
+    else sel.value = matches[0].refKey;
   });
 }
 
 function populateKubuFilters() {
-  const kubus = Array.from(new Set(placemarkMeta.map(m => m.kubu).filter(Boolean)));
+  const kubus = Array.from(new Set(getAllReferenceCandidates().map(m => m.kubu).filter(Boolean)));
   [document.getElementById('quickKubuFilter'), document.getElementById('sideKubuFilter')].forEach(sel => {
+    const prev = sel.value;
     sel.innerHTML = '<option value="">(すべての区)</option>';
     kubus.forEach(k => {
       const opt = document.createElement('option');
       opt.value = k; opt.textContent = k;
       sel.appendChild(opt);
     });
-    if (kubus.length === 1) sel.value = kubus[0];
+    if (prev && kubus.includes(prev)) sel.value = prev;
+    else if (kubus.length === 1) sel.value = kubus[0];
   });
 }
 
@@ -1479,6 +1519,8 @@ document.getElementById('btnCommit').addEventListener('click', () => {
   });
 
   rebuildSnapTargets();
+  populateKubuFilters();
+  syncLinkSearchUI('quick');
   clearSnapFeedback();
   currentPoints = []; croppedRawCanvas = null; croppedTransparentCanvas = null;
   insetRect = null; drawPdfAnnotations();
@@ -1545,12 +1587,16 @@ function renderCommittedList() {
       weight: item.selected ? 2.2 : 1.5,
       fillColor: item.selected ? '#40c057' : '#adb5bd',
       fillOpacity: item.selected ? 0.25 : 0.12
-    }).bindTooltip(`${badgeText} (単体DLモードONでクリック出力)`, { sticky: true });
+    }).bindTooltip(`${badgeText} (クリックでリンク選択 / 単体DLモードONで出力)`, { sticky: true });
     poly.on('click', (ev) => {
       if (activeMode === 'manual_map') return;
       L.DomEvent.stopPropagation(ev);
       if (isSingleDlMode()) {
         exportAddedItemsKml([item]);
+      } else if (activeMode === 'link_kml' || (refPdfRect && !linkedRefMeta)) {
+        applyReferenceLink(`commit:${item.id}`, false);
+      } else if (item.pmIndex !== undefined && item.pmIndex !== null) {
+        selectTargetPlacemark(item.pmIndex, false);
       }
     });
     poly.addTo(addedLayer);
@@ -1590,7 +1636,15 @@ function renderCommittedList() {
     btnDel.textContent = '取消';
     btnDel.onclick = () => {
       committedItems = committedItems.filter(x => x.id !== item.id);
+      if (linkedRefMeta && linkedRefMeta.refKey === `commit:${item.id}`) {
+        linkedRefMeta = null;
+        linkedRefLayer.clearLayers();
+        updateLinkBadge();
+        drawPdfAnnotations();
+      }
       rebuildSnapTargets();
+      populateKubuFilters();
+      syncLinkSearchUI('quick');
       renderCommittedList();
       updateNewNamePreview();
     };
