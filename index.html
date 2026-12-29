@@ -304,11 +304,17 @@
       <div style="flex:0.7;"><input type="text" id="searchFilter" placeholder="検索 (例: 96)" /></div>
       <div style="flex:1.3;"><select id="targetPlacemark"><option value="">-- KML未読込 --</option></select></div>
     </div>
+    <div style="margin-bottom:5px;">
+      <button class="std btn-purple" id="btnLoadExistingForEdit" style="width:100%; padding:5px;" title="選択中の既存ポリゴンを4隅ハンドル付きで読み込み、位置や形を修正します">
+        ✏ 選択中の既存レイヤの位置を修正（4隅編集へ読込）
+      </button>
+    </div>
 
     <label style="font-weight:bold; display:block; margin-top:4px; margin-bottom:2px;">登録モード:</label>
     <select id="mergeMode" style="margin-bottom:4px;">
       <option value="newnumber" selected>新規ポリゴン（新しい番号を付与して追加）</option>
       <option value="multigeom">既存ポリゴンに追加（選択ページのMultiGeometryに統合）</option>
+      <option value="replace">既存ポリゴンの位置を修正（選択ページの座標を上書き）</option>
     </select>
 
     <div id="newNumberPanel" class="new-num-panel">
@@ -358,6 +364,8 @@ let existingSegments = [];
 
 let linkedRefMeta = null;
 let lastClickedPmIndex = null;
+let lastClickedPolyIdx = 0;
+let editingExistingTarget = null;
 let refPdfRect = null;
 let insetRect = null;
 
@@ -732,13 +740,14 @@ function getAllReferenceCandidates() {
   }));
   const commitList = committedItems.map(it => {
     const label = getCommittedItemLabel(it);
+    const prefix = it.mode === 'replace' ? '[位置修正]' : '[確定追加]';
     return {
       refKey: `commit:${it.id}`,
       source: 'commit',
       commitId: it.id,
       pmIndex: it.pmIndex,
       name: label,
-      displayName: `[確定追加] ${label}`,
+      displayName: `${prefix} ${label}`,
       kubu: it.newKubu || '',
       bang: it.newBang || '',
       baseCorners: it.points
@@ -1144,6 +1153,8 @@ document.getElementById('kmlFile').addEventListener('change', (e) => {
     committedItems = [];
     linkedRefMeta = null;
     lastClickedPmIndex = null;
+    lastClickedPolyIdx = 0;
+    editingExistingTarget = null;
     document.getElementById('lastClickedKmlName').textContent = '対象: 未選択';
     linkedRefLayer.clearLayers();
     updateLinkBadge();
@@ -1180,13 +1191,21 @@ function extractKubuAndBang(pm, fallbackName) {
 
 function rebuildSnapTargets() {
   existingVertices = []; existingSegments = [];
+  const replacedSet = new Set(
+    committedItems
+      .filter(it => it.mode === 'replace')
+      .map(it => `${it.pmIndex}:${it.polyIdx || 0}`)
+  );
   placemarkMeta.forEach(m => {
-    m.allPolys.forEach(pts => {
+    m.allPolys.forEach((pts, pIdx) => {
+      if (editingExistingTarget && editingExistingTarget.pmIndex === m.index && editingExistingTarget.polyIdx === pIdx) return;
+      if (replacedSet.has(`${m.index}:${pIdx}`)) return;
       pts.forEach(p => existingVertices.push(p));
       for (let k = 0; k < pts.length - 1; k++) existingSegments.push([pts[k], pts[k + 1]]);
     });
   });
   committedItems.forEach(item => {
+    if (item.mode === 'replace' && editingExistingTarget && editingExistingTarget.pmIndex === item.pmIndex && (item.polyIdx || 0) === editingExistingTarget.polyIdx) return;
     const pts = item.points;
     pts.forEach(p => existingVertices.push(p));
     for (let i = 0; i < 4; i++) existingSegments.push([pts[i], pts[(i + 1) % 4]]);
@@ -1208,6 +1227,7 @@ function parseBaseKml(fileName) {
     for (let c = 0; c < coords.length; c++) {
       const pts = parseCoordText(coords[c].textContent);
       if (pts.length >= 4) {
+        const polyIdx = allPolys.length;
         if (!first) first = pts.slice(0, 4);
         const poly = L.polygon(pts.map(p => [p.lat, p.lon]), { color: '#e03131', weight: 1.4, fillOpacity: 0.05 });
         poly.bindTooltip(`${name} (クリックで${isSingleDlMode() ? '単体KML DL' : '選択'})`, { sticky: true });
@@ -1219,6 +1239,7 @@ function parseBaseKml(fileName) {
             return;
           }
           lastClickedPmIndex = i;
+          lastClickedPolyIdx = polyIdx;
           document.getElementById('lastClickedKmlName').textContent = `対象: ${name}`;
           if (isSingleDlMode()) {
             downloadSinglePlacemarkKml(i);
@@ -1700,9 +1721,46 @@ map.on('click', (e) => {
   rebuildMarkers();
 });
 
+function loadExistingPolygonForEdit(pmIndex, polyIdx = 0) {
+  const meta = placemarkMeta.find(m => m.index === Number(pmIndex));
+  if (!meta) return alert('修正したい既存レイヤを選択してください。');
+  const safePolyIdx = (meta.allPolys && meta.allPolys[polyIdx]) ? polyIdx : 0;
+  const existingReplace = committedItems.find(it => it.mode === 'replace' && it.pmIndex === meta.index && (it.polyIdx || 0) === safePolyIdx);
+  const srcPts = existingReplace ? existingReplace.points : meta.allPolys[safePolyIdx];
+  if (!srcPts || srcPts.length < 4) return alert('このレイヤの4隅座標を取得できませんでした。');
+
+  editingExistingTarget = { pmIndex: meta.index, polyIdx: safePolyIdx };
+  croppedRawCanvas = null; croppedTransparentCanvas = null;
+  insetRect = null; drawPdfAnnotations();
+
+  document.getElementById('mergeMode').value = 'replace';
+  document.getElementById('newNumberPanel').style.display = 'none';
+
+  currentPoints = normalizeClockwiseNW(srcPts.slice(0, 4)).map(p => ({ ...p }));
+  rebuildSnapTargets();
+  syncBaseSizeFromCurrentPoints();
+  setMode(null);
+  rebuildMarkers();
+
+  const bounds = L.latLngBounds(currentPoints.map(p => [p.lat, p.lon]));
+  map.fitBounds(bounds.pad(0.8), { maxZoom: 17 });
+
+  const vb = document.getElementById('validationBox');
+  vb.className = 'status-ok';
+  vb.textContent = `位置修正中：「${meta.name}」を読み込みました。移動・辺伸縮・縦横比修正後に「確定リストに追加」を押してください。`;
+}
+
+document.getElementById('btnLoadExistingForEdit').addEventListener('click', () => {
+  const meta = getTargetMeta();
+  if (!meta) return alert('先にKMLを読み込み、修正したい既存レイヤを選択してください。');
+  const pIdx = (lastClickedPmIndex === meta.index) ? lastClickedPolyIdx : 0;
+  loadExistingPolygonForEdit(meta.index, pIdx);
+});
+
 document.getElementById('btnClear').addEventListener('click', () => {
+  editingExistingTarget = null;
   currentPoints = []; croppedRawCanvas = null; croppedTransparentCanvas = null;
-  insetRect = null; clearSnapFeedback(); drawPdfAnnotations(); rebuildMarkers();
+  insetRect = null; clearSnapFeedback(); drawPdfAnnotations(); rebuildSnapTargets(); rebuildMarkers();
 });
 document.getElementById('btnNormalize').addEventListener('click', () => {
   if (currentPoints.length === 4) { currentPoints = normalizeClockwiseNW(currentPoints); rebuildMarkers(); }
@@ -1741,12 +1799,21 @@ document.getElementById('btnCommit').addEventListener('click', () => {
     }
   }
 
+  const polyIdx = (mode === 'replace' && editingExistingTarget && editingExistingTarget.pmIndex === targetMeta.index)
+    ? editingExistingTarget.polyIdx
+    : 0;
+
+  if (mode === 'replace') {
+    committedItems = committedItems.filter(it => !(it.mode === 'replace' && it.pmIndex === targetMeta.index && (it.polyIdx || 0) === polyIdx));
+  }
+
   committedItems.push({
-    id: commitSeq++, pmIndex: targetMeta.index, basePmName: targetMeta.name,
+    id: commitSeq++, pmIndex: targetMeta.index, polyIdx, basePmName: targetMeta.name,
     mode, newKubu, newBang, finalName, points: ordered.map(p => ({ ...p })),
     selected: true
   });
 
+  editingExistingTarget = null;
   rebuildSnapTargets();
   populateKubuFilters();
   syncLinkSearchUI('quick');
@@ -1822,11 +1889,16 @@ function renderCommittedList() {
   committedItems.forEach(item => {
     if (item.selected === undefined) item.selected = true;
     const itemLabel = getCommittedItemLabel(item);
-    const badgeText = item.mode === 'newnumber' ? `[新規] ${item.finalName}` : `[既存統合] ${item.basePmName}`;
+    const isReplace = item.mode === 'replace';
+    const badgeText = item.mode === 'newnumber'
+      ? `[新規] ${item.finalName}`
+      : (isReplace ? `[位置修正] ${item.basePmName}` : `[既存統合] ${item.basePmName}`);
+    const activeColor = isReplace ? '#1c7ed6' : '#218838';
+    const activeFill = isReplace ? '#339af0' : '#40c057';
     const poly = L.polygon(item.points.map(p => [p.lat, p.lon]), {
-      color: item.selected ? '#218838' : '#868e96',
-      weight: item.selected ? 2.2 : 1.5,
-      fillColor: item.selected ? '#40c057' : '#adb5bd',
+      color: item.selected ? activeColor : '#868e96',
+      weight: item.selected ? 2.4 : 1.5,
+      fillColor: item.selected ? activeFill : '#adb5bd',
       fillOpacity: item.selected ? 0.25 : 0.12
     }).bindTooltip(`${badgeText} (クリックでリンク選択 / 単体DLモードONで出力)`, { sticky: true });
     poly.on('click', (ev) => {
@@ -1860,8 +1932,10 @@ function renderCommittedList() {
     };
     const nameSpan = document.createElement('span');
     nameSpan.className = 'commit-item-name';
-    nameSpan.title = `${itemLabel} (${item.mode === 'newnumber' ? '新規番号' : '既存統合'})`;
-    nameSpan.innerHTML = `<b>${itemLabel}</b> <span style="color:#666;font-size:10.5px;">(${item.mode === 'newnumber' ? '新規' : '統合'})</span>`;
+    const modeLabel = item.mode === 'newnumber' ? '新規' : (isReplace ? '修正' : '統合');
+    const modeFull = item.mode === 'newnumber' ? '新規番号' : (isReplace ? '位置修正' : '既存統合');
+    nameSpan.title = `${itemLabel} (${modeFull})`;
+    nameSpan.innerHTML = `<b>${itemLabel}</b> <span style="color:${isReplace ? '#1864ab' : '#666'};font-size:10.5px;">(${modeLabel})</span>`;
     lbl.appendChild(chk);
     lbl.appendChild(nameSpan);
 
@@ -1952,10 +2026,24 @@ function downloadXmlDoc(doc, filename) {
   a.click();
 }
 
+function replacePolygonCoordsInPlacemark(pmEl, doc, ns, polyIdx, pts) {
+  const coordsList = pmEl.getElementsByTagName('coordinates');
+  const targetIdx = (polyIdx >= 0 && polyIdx < coordsList.length) ? polyIdx : 0;
+  if (coordsList.length > targetIdx) {
+    coordsList[targetIdx].textContent = buildCoordString(pts);
+    return;
+  }
+  const polyEl = createPolygonElement(doc, ns, pts);
+  let mg = pmEl.getElementsByTagName('MultiGeometry')[0];
+  if (mg) mg.appendChild(polyEl);
+  else pmEl.appendChild(polyEl);
+}
+
 function buildAddedOnlyFilename(targetItems) {
   if (targetItems.length === 1) {
-    const label = sanitizeFilenamePart(getCommittedItemLabel(targetItems[0]));
-    return `${label}_追加.kml`;
+    const item = targetItems[0];
+    const label = sanitizeFilenamePart(getCommittedItemLabel(item));
+    return item.mode === 'replace' ? `${label}_修正.kml` : `${label}_追加.kml`;
   }
   const base = sanitizeFilenamePart(sourceKmlBaseName);
   if (targetItems.length === committedItems.length) {
@@ -1980,13 +2068,22 @@ function exportAddedItemsKml(targetItems) {
 
   outPms.forEach(pm => pm.parentNode && pm.parentNode.removeChild(pm));
   const groupedMultiGeom = new Map();
+  const replacedPmMap = new Map();
 
   targetItems.forEach(item => {
     const srcPm = srcPms[item.pmIndex];
     if (!srcPm) return;
-    const polyEl = createPolygonElement(outDoc, ns, item.points);
 
-    if (item.mode === 'multigeom') {
+    if (item.mode === 'replace') {
+      let cl = replacedPmMap.get(item.pmIndex);
+      if (!cl) {
+        cl = outDoc.importNode(srcPm, true);
+        container.appendChild(cl);
+        replacedPmMap.set(item.pmIndex, cl);
+      }
+      replacePolygonCoordsInPlacemark(cl, outDoc, ns, item.polyIdx || 0, item.points);
+    } else if (item.mode === 'multigeom') {
+      const polyEl = createPolygonElement(outDoc, ns, item.points);
       if (groupedMultiGeom.has(item.pmIndex)) {
         groupedMultiGeom.get(item.pmIndex).appendChild(polyEl);
       } else {
@@ -2003,6 +2100,7 @@ function exportAddedItemsKml(targetItems) {
         groupedMultiGeom.set(item.pmIndex, mg);
       }
     } else {
+      const polyEl = createPolygonElement(outDoc, ns, item.points);
       const cl = outDoc.importNode(srcPm, true);
       applyNewIdentityToPlacemark(cl, outDoc, ns, item.finalName, item.newKubu, item.newBang, polyEl);
       container.appendChild(cl);
@@ -2058,14 +2156,27 @@ function exportSingleExistingWithAddedKml(baseMeta, targetItems) {
   const basePmClone = outDoc.importNode(baseSrcPm, true);
   container.appendChild(basePmClone);
 
-  // 2. 選択された確定済み追加枠を追加
+  // 2. 選択された確定済み追加・修正枠を追加
   const groupedMultiGeom = new Map();
+  const replacedPmMap = new Map();
   targetItems.forEach(item => {
     const srcPm = srcPms[item.pmIndex];
     if (!srcPm) return;
-    const polyEl = createPolygonElement(outDoc, ns, item.points);
 
-    if (item.mode === 'multigeom' && item.pmIndex === baseMeta.index) {
+    if (item.mode === 'replace') {
+      if (item.pmIndex === baseMeta.index) {
+        replacePolygonCoordsInPlacemark(basePmClone, outDoc, ns, item.polyIdx || 0, item.points);
+      } else {
+        let cl = replacedPmMap.get(item.pmIndex);
+        if (!cl) {
+          cl = outDoc.importNode(srcPm, true);
+          container.appendChild(cl);
+          replacedPmMap.set(item.pmIndex, cl);
+        }
+        replacePolygonCoordsInPlacemark(cl, outDoc, ns, item.polyIdx || 0, item.points);
+      }
+    } else if (item.mode === 'multigeom' && item.pmIndex === baseMeta.index) {
+      const polyEl = createPolygonElement(outDoc, ns, item.points);
       let mg = basePmClone.getElementsByTagName('MultiGeometry')[0];
       if (!mg) {
         mg = outDoc.createElementNS(ns, 'MultiGeometry');
@@ -2074,6 +2185,7 @@ function exportSingleExistingWithAddedKml(baseMeta, targetItems) {
       }
       mg.appendChild(polyEl);
     } else if (item.mode === 'multigeom') {
+      const polyEl = createPolygonElement(outDoc, ns, item.points);
       if (groupedMultiGeom.has(item.pmIndex)) {
         groupedMultiGeom.get(item.pmIndex).appendChild(polyEl);
       } else {
@@ -2090,6 +2202,7 @@ function exportSingleExistingWithAddedKml(baseMeta, targetItems) {
         groupedMultiGeom.set(item.pmIndex, mg);
       }
     } else {
+      const polyEl = createPolygonElement(outDoc, ns, item.points);
       const cl = outDoc.importNode(srcPm, true);
       applyNewIdentityToPlacemark(cl, outDoc, ns, item.finalName, item.newKubu, item.newBang, polyEl);
       container.appendChild(cl);
@@ -2110,7 +2223,7 @@ document.getElementById('btnExportSingleWithAdded').addEventListener('click', ()
   exportSingleExistingWithAddedKml(baseMeta, selectedItems);
 });
 
-// B. 全体（元KML＋追加枠）のKMLをダウンロード
+// B. 全体（元KML＋追加・修正枠）のKMLをダウンロード
 document.getElementById('btnExport').addEventListener('click', () => {
   if (!rawKmlText) return alert('KMLが未読込です。');
   const doc = new DOMParser().parseFromString(rawKmlText, "text/xml");
@@ -2120,13 +2233,16 @@ document.getElementById('btnExport').addEventListener('click', () => {
   committedItems.forEach(item => {
     const targetPm = pms[item.pmIndex];
     if (!targetPm) return;
-    const polyEl = createPolygonElement(doc, ns, item.points);
 
-    if (item.mode === 'multigeom') {
+    if (item.mode === 'replace') {
+      replacePolygonCoordsInPlacemark(targetPm, doc, ns, item.polyIdx || 0, item.points);
+    } else if (item.mode === 'multigeom') {
+      const polyEl = createPolygonElement(doc, ns, item.points);
       let mg = targetPm.getElementsByTagName('MultiGeometry')[0];
       if (!mg) { mg = doc.createElementNS(ns, 'MultiGeometry'); targetPm.appendChild(mg); }
       mg.appendChild(polyEl);
     } else {
+      const polyEl = createPolygonElement(doc, ns, item.points);
       const cl = targetPm.cloneNode(true);
       applyNewIdentityToPlacemark(cl, doc, ns, item.finalName, item.newKubu, item.newBang, polyEl);
       targetPm.parentNode.appendChild(cl);
