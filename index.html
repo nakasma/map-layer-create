@@ -43,6 +43,12 @@
     border-radius: 20px; font-weight: bold; font-size: 12.5px;
     box-shadow: 0 2px 8px rgba(0,0,0,0.35); display: none; pointer-events: none; white-space: nowrap;
   }
+  #gmapBanner {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    z-index: 1001; background: #1a73e8; color: #fff; padding: 8px 16px;
+    border-radius: 20px; font-weight: bold; font-size: 12.5px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.35); display: none; pointer-events: none; white-space: nowrap;
+  }
   #snapIndicator {
     position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
     z-index: 1000; background: rgba(214, 51, 108, 0.92); color: #fff; padding: 4px 12px;
@@ -92,6 +98,9 @@
   .btn-orange { background: #fff4e6 !important; color: #d9480f !important; border: 1px solid #ffa94d !important; font-weight: bold; }
   .btn-orange:hover { background: #ffe8cc !important; }
   .btn-orange.active { background: #e8590c !important; color: #fff !important; border-color: #d9480f !important; }
+  .btn-gmap { background: #e8f0fe !important; color: #1967d2 !important; border: 1px solid #8ab4f8 !important; font-weight: bold; }
+  .btn-gmap:hover { background: #d2e3fc !important; }
+  .btn-gmap.active { background: #1a73e8 !important; color: #fff !important; border-color: #1557b0 !important; }
   .commit-item { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 3px 0; border-bottom: 1px dashed #eee; font-size: 11.5px; }
   .commit-item-label { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; cursor: pointer; }
   .commit-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -174,6 +183,7 @@
   <div id="mapBanner">② 番号を入力してEnterを押すか、地図上の赤い枠・緑の確定追加枠をクリックしてリンクしてください</div>
   <div id="singleDlBanner">単体DLモード：クリックしたポリゴンのKMLをダウンロードします</div>
   <div id="aspectBanner">縦横比合わせモード：基準にしたい他のポリゴンを地図上でクリックしてください</div>
+  <div id="gmapBanner">📍 Googleマップモード：地図上でクリックした地点をGoogleマップで開きます</div>
   <div id="snapIndicator">◎ 既存KMLレイヤにスナップ中</div>
   <div id="map" style="width:100%; height:100%;"></div>
 </div>
@@ -223,6 +233,12 @@
         <span id="lastClickedKmlName" class="hint" style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">対象: 未選択</span>
         <button class="std btn-teal" id="btnDownloadSelectedSingle">選択枠を単体DL</button>
       </div>
+    </div>
+
+    <div style="margin-top:5px;">
+      <button class="std btn-gmap" id="btnGoogleMapMode" style="width:100%; padding:5px;" title="ONにすると地図上のクリックした地点をGoogleマップで開きます（通常時も地図上で右クリックから開けます）">
+        📍 地図クリックでGoogleマップを開く: OFF
+      </button>
     </div>
   </div>
 
@@ -692,12 +708,26 @@ document.getElementById('btnAutoAlignEdge').addEventListener('click', () => {
 });
 
 // --- 4. モード切替制御 ＆ 番号検索リンク機能 ---
+function openGoogleMapsAt(lat, lon) {
+  const url = `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(7)},${lon.toFixed(7)}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 function setMode(mode) {
   activeMode = mode;
   ['modeRefPdf', 'modeLinkKml', 'modeInset'].forEach(id => document.getElementById(id).classList.remove('active'));
   document.getElementById('btnMatchAspect')?.classList.toggle('active', mode === 'match_aspect');
+  const gmapBtn = document.getElementById('btnGoogleMapMode');
+  if (gmapBtn) {
+    const isGmap = mode === 'google_maps';
+    gmapBtn.classList.toggle('active', isGmap);
+    gmapBtn.textContent = isGmap
+      ? '📍 地図クリックでGoogleマップを開く: ON（クリックで終了）'
+      : '📍 地図クリックでGoogleマップを開く: OFF';
+  }
   document.getElementById('mapBanner').style.display = (mode === 'link_kml') ? 'block' : 'none';
   document.getElementById('aspectBanner').style.display = (mode === 'match_aspect') ? 'block' : 'none';
+  document.getElementById('gmapBanner').style.display = (mode === 'google_maps') ? 'block' : 'none';
   const qBar = document.getElementById('quickLinkBar');
   qBar.classList.toggle('highlight-step', mode === 'link_kml');
   const st = document.getElementById('pdfStatus');
@@ -1234,6 +1264,10 @@ function parseBaseKml(fileName) {
         poly.on('click', (ev) => {
           if (activeMode === 'manual_map') return;
           L.DomEvent.stopPropagation(ev);
+          if (activeMode === 'google_maps') {
+            openGoogleMapsAt(ev.latlng.lat, ev.latlng.lng);
+            return;
+          }
           if (activeMode === 'match_aspect') {
             applyAspectRatioFromCorners(pts.slice(0, 4), name);
             return;
@@ -1707,7 +1741,29 @@ map.on('mousemove', (e) => {
   showSnapFeedback(snapSinglePoint(e.latlng));
 });
 
+document.getElementById('btnGoogleMapMode').addEventListener('click', () => {
+  setMode(activeMode === 'google_maps' ? null : 'google_maps');
+});
+
+map.on('contextmenu', (e) => {
+  const { lat, lng } = e.latlng;
+  const url = `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(7)},${lng.toFixed(7)}`;
+  L.popup()
+    .setLatLng(e.latlng)
+    .setContent(
+      `<div style="font-size:11.5px; line-height:1.5;">
+        <div><b>緯度:</b> ${lat.toFixed(6)} / <b>経度:</b> ${lng.toFixed(6)}</div>
+        <a href="${url}" target="_blank" rel="noopener noreferrer" style="display:inline-block; margin-top:4px; color:#1a73e8; font-weight:bold;">📍 この地点をGoogleマップで開く ↗</a>
+      </div>`
+    )
+    .openOn(map);
+});
+
 map.on('click', (e) => {
+  if (activeMode === 'google_maps') {
+    openGoogleMapsAt(e.latlng.lat, e.latlng.lng);
+    return;
+  }
   if (activeMode !== 'manual_map' || currentPoints.length >= 4) return;
   const sn = snapSinglePoint(e.latlng);
   currentPoints.push({ lat: sn.lat, lon: sn.lon });
@@ -1904,6 +1960,10 @@ function renderCommittedList() {
     poly.on('click', (ev) => {
       if (activeMode === 'manual_map') return;
       L.DomEvent.stopPropagation(ev);
+      if (activeMode === 'google_maps') {
+        openGoogleMapsAt(ev.latlng.lat, ev.latlng.lng);
+        return;
+      }
       if (activeMode === 'match_aspect') {
         applyAspectRatioFromCorners(item.points, itemLabel);
         return;
