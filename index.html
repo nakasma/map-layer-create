@@ -382,6 +382,7 @@ let linkedRefMeta = null;
 let lastClickedPmIndex = null;
 let lastClickedPolyIdx = 0;
 let editingExistingTarget = null;
+let editingCommitId = null;
 let refPdfRect = null;
 let insetRect = null;
 
@@ -1185,6 +1186,8 @@ document.getElementById('kmlFile').addEventListener('change', (e) => {
     lastClickedPmIndex = null;
     lastClickedPolyIdx = 0;
     editingExistingTarget = null;
+    editingCommitId = null;
+    updateCommitButtonLabel();
     document.getElementById('lastClickedKmlName').textContent = '対象: 未選択';
     linkedRefLayer.clearLayers();
     updateLinkBadge();
@@ -1235,6 +1238,7 @@ function rebuildSnapTargets() {
     });
   });
   committedItems.forEach(item => {
+    if (editingCommitId !== null && item.id === editingCommitId) return;
     if (item.mode === 'replace' && editingExistingTarget && editingExistingTarget.pmIndex === item.pmIndex && (item.polyIdx || 0) === editingExistingTarget.polyIdx) return;
     const pts = item.points;
     pts.forEach(p => existingVertices.push(p));
@@ -1349,7 +1353,7 @@ function composeFinalName(kubu, bang) {
 function isNameOrNumberDuplicate(kubu, bang) {
   const targetName = composeFinalName(kubu, bang);
   const inBase = placemarkMeta.some(m => m.name === targetName || (m.kubu === kubu && String(m.bang) === String(bang)));
-  const inCommit = committedItems.some(it => it.mode === 'newnumber' && (it.finalName === targetName || (it.newKubu === kubu && String(it.newBang) === String(bang))));
+  const inCommit = committedItems.some(it => it.id !== editingCommitId && it.mode === 'newnumber' && (it.finalName === targetName || (it.newKubu === kubu && String(it.newBang) === String(bang))));
   return inBase || inCommit;
 }
 
@@ -1777,6 +1781,57 @@ map.on('click', (e) => {
   rebuildMarkers();
 });
 
+function updateCommitButtonLabel() {
+  const btn = document.getElementById('btnCommit');
+  if (!btn) return;
+  if (editingCommitId !== null) {
+    btn.textContent = 'この内容で修正を上書き確定';
+    btn.classList.remove('btn-primary');
+    btn.classList.add('btn-orange', 'active');
+  } else {
+    btn.textContent = 'この内容で確定リストに追加';
+    btn.classList.remove('btn-orange', 'active');
+    btn.classList.add('btn-primary');
+  }
+}
+
+function loadCommittedItemForEdit(commitId) {
+  const item = committedItems.find(x => x.id === commitId);
+  if (!item) return alert('対象の確定済み枠が見つかりません。');
+
+  editingCommitId = item.id;
+  editingExistingTarget = (item.mode === 'replace') ? { pmIndex: item.pmIndex, polyIdx: item.polyIdx || 0 } : null;
+  croppedRawCanvas = null; croppedTransparentCanvas = null;
+  insetRect = null; drawPdfAnnotations();
+
+  if (item.pmIndex !== undefined && item.pmIndex !== null) {
+    selectTargetPlacemark(item.pmIndex, false);
+  }
+  document.getElementById('mergeMode').value = item.mode;
+  document.getElementById('newNumberPanel').style.display = (item.mode === 'newnumber') ? 'block' : 'none';
+  if (item.mode === 'newnumber') {
+    document.getElementById('newKubu').value = item.newKubu || '';
+    document.getElementById('newBang').value = item.newBang || '';
+    updateNewNamePreview();
+  }
+
+  currentPoints = normalizeClockwiseNW(item.points.slice(0, 4)).map(p => ({ ...p }));
+  rebuildSnapTargets();
+  syncBaseSizeFromCurrentPoints();
+  setMode(null);
+  rebuildMarkers();
+  updateCommitButtonLabel();
+  renderCommittedList();
+
+  const bounds = L.latLngBounds(currentPoints.map(p => [p.lat, p.lon]));
+  map.fitBounds(bounds.pad(0.8), { maxZoom: 17 });
+
+  const label = getCommittedItemLabel(item);
+  const vb = document.getElementById('validationBox');
+  vb.className = 'status-ok';
+  vb.textContent = `確定枠を編集中：「${label}」を読み込みました。修正後に「この内容で修正を上書き確定」を押してください。`;
+}
+
 function loadExistingPolygonForEdit(pmIndex, polyIdx = 0) {
   const meta = placemarkMeta.find(m => m.index === Number(pmIndex));
   if (!meta) return alert('修正したい既存レイヤを選択してください。');
@@ -1785,6 +1840,7 @@ function loadExistingPolygonForEdit(pmIndex, polyIdx = 0) {
   const srcPts = existingReplace ? existingReplace.points : meta.allPolys[safePolyIdx];
   if (!srcPts || srcPts.length < 4) return alert('このレイヤの4隅座標を取得できませんでした。');
 
+  editingCommitId = existingReplace ? existingReplace.id : null;
   editingExistingTarget = { pmIndex: meta.index, polyIdx: safePolyIdx };
   croppedRawCanvas = null; croppedTransparentCanvas = null;
   insetRect = null; drawPdfAnnotations();
@@ -1797,13 +1853,15 @@ function loadExistingPolygonForEdit(pmIndex, polyIdx = 0) {
   syncBaseSizeFromCurrentPoints();
   setMode(null);
   rebuildMarkers();
+  updateCommitButtonLabel();
+  renderCommittedList();
 
   const bounds = L.latLngBounds(currentPoints.map(p => [p.lat, p.lon]));
   map.fitBounds(bounds.pad(0.8), { maxZoom: 17 });
 
   const vb = document.getElementById('validationBox');
   vb.className = 'status-ok';
-  vb.textContent = `位置修正中：「${meta.name}」を読み込みました。移動・辺伸縮・縦横比修正後に「確定リストに追加」を押してください。`;
+  vb.textContent = `位置修正中：「${meta.name}」を読み込みました。移動・辺伸縮・縦横比修正後に「${editingCommitId !== null ? 'この内容で修正を上書き確定' : '確定リストに追加'}」を押してください。`;
 }
 
 document.getElementById('btnLoadExistingForEdit').addEventListener('click', () => {
@@ -1815,8 +1873,10 @@ document.getElementById('btnLoadExistingForEdit').addEventListener('click', () =
 
 document.getElementById('btnClear').addEventListener('click', () => {
   editingExistingTarget = null;
+  editingCommitId = null;
+  updateCommitButtonLabel();
   currentPoints = []; croppedRawCanvas = null; croppedTransparentCanvas = null;
-  insetRect = null; clearSnapFeedback(); drawPdfAnnotations(); rebuildSnapTargets(); rebuildMarkers();
+  insetRect = null; clearSnapFeedback(); drawPdfAnnotations(); rebuildSnapTargets(); rebuildMarkers(); renderCommittedList();
 });
 document.getElementById('btnNormalize').addEventListener('click', () => {
   if (currentPoints.length === 4) { currentPoints = normalizeClockwiseNW(currentPoints); rebuildMarkers(); }
@@ -1859,20 +1919,41 @@ document.getElementById('btnCommit').addEventListener('click', () => {
     ? editingExistingTarget.polyIdx
     : 0;
 
-  if (mode === 'replace') {
-    committedItems = committedItems.filter(it => !(it.mode === 'replace' && it.pmIndex === targetMeta.index && (it.polyIdx || 0) === polyIdx));
+  let updatedId = null;
+  if (editingCommitId !== null) {
+    const idx = committedItems.findIndex(x => x.id === editingCommitId);
+    if (idx !== -1) {
+      const prevSelected = committedItems[idx].selected !== false;
+      committedItems[idx] = {
+        id: editingCommitId, pmIndex: targetMeta.index, polyIdx, basePmName: targetMeta.name,
+        mode, newKubu, newBang, finalName, points: ordered.map(p => ({ ...p })),
+        selected: prevSelected
+      };
+      updatedId = editingCommitId;
+    }
+  }
+  if (updatedId === null) {
+    if (mode === 'replace') {
+      committedItems = committedItems.filter(it => !(it.mode === 'replace' && it.pmIndex === targetMeta.index && (it.polyIdx || 0) === polyIdx));
+    }
+    const newId = commitSeq++;
+    committedItems.push({
+      id: newId, pmIndex: targetMeta.index, polyIdx, basePmName: targetMeta.name,
+      mode, newKubu, newBang, finalName, points: ordered.map(p => ({ ...p })),
+      selected: true
+    });
+    updatedId = newId;
   }
 
-  committedItems.push({
-    id: commitSeq++, pmIndex: targetMeta.index, polyIdx, basePmName: targetMeta.name,
-    mode, newKubu, newBang, finalName, points: ordered.map(p => ({ ...p })),
-    selected: true
-  });
-
   editingExistingTarget = null;
+  editingCommitId = null;
+  updateCommitButtonLabel();
   rebuildSnapTargets();
   populateKubuFilters();
   syncLinkSearchUI('quick');
+  if (linkedRefMeta && linkedRefMeta.refKey === `commit:${updatedId}`) {
+    applyReferenceLink(`commit:${updatedId}`, false);
+  }
   clearSnapFeedback();
   currentPoints = []; croppedRawCanvas = null; croppedTransparentCanvas = null;
   insetRect = null; drawPdfAnnotations();
@@ -1980,6 +2061,11 @@ function renderCommittedList() {
 
     const d = document.createElement('div');
     d.className = 'commit-item';
+    if (editingCommitId === item.id) {
+      d.style.background = '#fff9db';
+      d.style.borderRadius = '3px';
+      d.style.padding = '3px 4px';
+    }
 
     const lbl = document.createElement('label');
     lbl.className = 'commit-item-label';
@@ -2002,19 +2088,34 @@ function renderCommittedList() {
     const actions = document.createElement('div');
     actions.className = 'commit-item-actions';
 
+    const btnEdit = document.createElement('button');
+    btnEdit.className = 'std btn-orange';
+    btnEdit.style.padding = '1px 4px';
+    btnEdit.style.fontSize = '10.5px';
+    btnEdit.title = `「${itemLabel}」を4隅編集へ読み込んで修正`;
+    btnEdit.textContent = '編集';
+    btnEdit.onclick = () => loadCommittedItemForEdit(item.id);
+
     const btnDl = document.createElement('button');
     btnDl.className = 'std btn-teal';
-    btnDl.style.padding = '1px 5px';
+    btnDl.style.padding = '1px 4px';
+    btnDl.style.fontSize = '10.5px';
     btnDl.title = `「${itemLabel}」のみのKMLをダウンロード`;
-    btnDl.textContent = 'KML出力';
+    btnDl.textContent = 'KML';
     btnDl.onclick = () => exportAddedItemsKml([item]);
 
     const btnDel = document.createElement('button');
     btnDel.className = 'std';
-    btnDel.style.padding = '1px 5px';
+    btnDel.style.padding = '1px 4px';
+    btnDel.style.fontSize = '10.5px';
     btnDel.textContent = '取消';
     btnDel.onclick = () => {
       committedItems = committedItems.filter(x => x.id !== item.id);
+      if (editingCommitId === item.id) {
+        editingCommitId = null;
+        editingExistingTarget = null;
+        updateCommitButtonLabel();
+      }
       if (linkedRefMeta && linkedRefMeta.refKey === `commit:${item.id}`) {
         linkedRefMeta = null;
         linkedRefLayer.clearLayers();
@@ -2028,6 +2129,7 @@ function renderCommittedList() {
       updateNewNamePreview();
     };
 
+    actions.appendChild(btnEdit);
     actions.appendChild(btnDl);
     actions.appendChild(btnDel);
     d.appendChild(lbl);
