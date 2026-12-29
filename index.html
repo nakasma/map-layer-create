@@ -357,6 +357,10 @@
     </div>
 
     <button class="std btn-primary" id="btnCommit" style="width:100%; padding:6px; font-weight:bold; margin-top:3px;">この内容で確定リストに追加</button>
+    <input type="file" id="importCommitKmlFile" accept=".kml" multiple style="display:none;" />
+    <button class="std btn-teal" id="btnImportCommitKml" style="width:100%; padding:5px; margin-top:4px;" title="以前このアプリで作成したKMLファイルを確定リストへ読み込み、位置や形を修正できます">
+      📂 作成済みKMLを確定リストへ読込（修正用）
+    </button>
     <div id="commitListContainer" style="margin:6px 0; max-height:150px; overflow-y:auto;">
       <div class="hint">確定済み追加枠: 0件</div>
     </div>
@@ -373,6 +377,7 @@
 <script>
 // --- 0. 状態変数の初期化 ---
 let rawKmlText = "";
+let importedTemplateKmlText = "";
 let sourceKmlBaseName = "吉田地図";
 let placemarkMeta = [];
 let existingVertices = [];
@@ -1895,15 +1900,123 @@ function buildCoordString(pts) {
   return [...pts, pts[0]].map(p => `${p.lon.toFixed(15)},${p.lat.toFixed(15)}`).join(' ');
 }
 
+document.getElementById('btnImportCommitKml').addEventListener('click', () => {
+  document.getElementById('importCommitKmlFile').click();
+});
+
+document.getElementById('importCommitKmlFile').addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (files.length === 0) return;
+
+  const serializer = new XMLSerializer();
+  const addedIds = [];
+  const allImportedPts = [];
+
+  for (const file of files) {
+    try {
+      const text = await file.text();
+      const doc = new DOMParser().parseFromString(text, "text/xml");
+      if (doc.getElementsByTagName('parsererror').length > 0) {
+        alert(`KMLの解析に失敗しました: ${file.name}`);
+        continue;
+      }
+      if (!importedTemplateKmlText) importedTemplateKmlText = text;
+      if (!rawKmlText) {
+        sourceKmlBaseName = file.name.replace(/\.kml$/i, '').replace(/(_追加|_修正|_追加枠のみ|_結合)$/, '') || sourceKmlBaseName;
+      }
+
+      const pms = doc.getElementsByTagName('Placemark');
+      for (let i = 0; i < pms.length; i++) {
+        const pm = pms[i];
+        const rawName = pm.getElementsByTagName('name')[0]?.textContent.trim() || file.name.replace(/\.kml$/i, '');
+        const { kubu, bang } = extractKubuAndBang(pm, rawName);
+        const coordsList = pm.getElementsByTagName('coordinates');
+        const pmXml = serializer.serializeToString(pm);
+
+        const matchedMeta = placemarkMeta.find(m =>
+          m.name === rawName || (kubu && bang && m.kubu === kubu && String(m.bang) === String(bang))
+        );
+        const fallbackMeta = matchedMeta
+          || placemarkMeta.find(m => kubu && m.kubu === kubu)
+          || placemarkMeta[0]
+          || null;
+
+        let validPolyIdx = 0;
+        for (let c = 0; c < coordsList.length; c++) {
+          const pts = parseCoordText(coordsList[c].textContent);
+          if (pts.length < 4) continue;
+          const ordered = normalizeClockwiseNW(pts.slice(0, 4)).map(p => ({ ...p }));
+          const mode = matchedMeta ? 'replace' : 'newnumber';
+          const pmIndex = fallbackMeta ? fallbackMeta.index : null;
+          const basePmName = matchedMeta ? matchedMeta.name : (fallbackMeta ? fallbackMeta.name : rawName);
+          const finalName = composeFinalName(kubu, bang) || rawName;
+          const polyIdx = matchedMeta ? validPolyIdx : 0;
+
+          if (mode === 'replace' && pmIndex !== null) {
+            committedItems = committedItems.filter(it => !(it.mode === 'replace' && it.pmIndex === pmIndex && (it.polyIdx || 0) === polyIdx));
+          }
+
+          const newId = commitSeq++;
+          committedItems.push({
+            id: newId,
+            pmIndex,
+            polyIdx,
+            basePmName,
+            mode,
+            newKubu: kubu,
+            newBang: bang,
+            finalName: mode === 'newnumber' ? finalName : basePmName,
+            points: ordered,
+            selected: true,
+            sourcePmXml: pmXml
+          });
+          addedIds.push(newId);
+          ordered.forEach(p => allImportedPts.push([p.lat, p.lon]));
+          validPolyIdx++;
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      alert(`読込エラー (${file.name}): ${err.message || err}`);
+    }
+  }
+
+  if (addedIds.length === 0) {
+    return alert('読み込めるポリゴン（4隅以上の座標）が見つかりませんでした。');
+  }
+
+  rebuildSnapTargets();
+  populateKubuFilters();
+  syncLinkSearchUI('quick');
+  renderCommittedList();
+
+  if (addedIds.length === 1) {
+    loadCommittedItemForEdit(addedIds[0]);
+  } else {
+    if (allImportedPts.length > 0) {
+      map.fitBounds(L.latLngBounds(allImportedPts).pad(0.4), { maxZoom: 17 });
+    }
+    const vb = document.getElementById('validationBox');
+    vb.className = 'status-ok';
+    vb.textContent = `作成済みKMLから ${addedIds.length} 件を確定リストへ読み込みました。修正したい枠の「編集」ボタンを押してください。`;
+  }
+});
+
 document.getElementById('btnCommit').addEventListener('click', () => {
+  const editingItem = editingCommitId !== null ? committedItems.find(x => x.id === editingCommitId) : null;
   const targetMeta = getTargetMeta();
-  if (!targetMeta || currentPoints.length !== 4) return alert('基準ページを選択し、4隅を配置してください。');
+  if ((!targetMeta && !editingItem) || currentPoints.length !== 4) return alert('基準ページを選択し、4隅を配置してください。');
   const ordered = normalizeClockwiseNW(currentPoints);
   const chk = validateQuad(ordered);
   if (!chk.ok) return alert(chk.msg);
 
   const mode = document.getElementById('mergeMode').value;
-  let newKubu = targetMeta.kubu, newBang = targetMeta.bang, finalName = targetMeta.name;
+  let newKubu = targetMeta ? targetMeta.kubu : (editingItem?.newKubu || '');
+  let newBang = targetMeta ? targetMeta.bang : (editingItem?.newBang || '');
+  let finalName = targetMeta ? targetMeta.name : (editingItem?.basePmName || editingItem?.finalName || '新規枠');
+  const resolvedPmIndex = targetMeta ? targetMeta.index : (editingItem?.pmIndex ?? null);
+  const resolvedBasePmName = targetMeta ? targetMeta.name : (editingItem?.basePmName || finalName);
 
   if (mode === 'newnumber') {
     newKubu = document.getElementById('newKubu').value.trim();
@@ -1915,30 +2028,32 @@ document.getElementById('btnCommit').addEventListener('click', () => {
     }
   }
 
-  const polyIdx = (mode === 'replace' && editingExistingTarget && editingExistingTarget.pmIndex === targetMeta.index)
+  const polyIdx = (mode === 'replace' && editingExistingTarget && editingExistingTarget.pmIndex === resolvedPmIndex)
     ? editingExistingTarget.polyIdx
-    : 0;
+    : (editingItem?.polyIdx || 0);
 
   let updatedId = null;
   if (editingCommitId !== null) {
     const idx = committedItems.findIndex(x => x.id === editingCommitId);
     if (idx !== -1) {
       const prevSelected = committedItems[idx].selected !== false;
+      const prevSourcePmXml = committedItems[idx].sourcePmXml;
       committedItems[idx] = {
-        id: editingCommitId, pmIndex: targetMeta.index, polyIdx, basePmName: targetMeta.name,
+        id: editingCommitId, pmIndex: resolvedPmIndex, polyIdx, basePmName: resolvedBasePmName,
         mode, newKubu, newBang, finalName, points: ordered.map(p => ({ ...p })),
-        selected: prevSelected
+        selected: prevSelected,
+        sourcePmXml: prevSourcePmXml
       };
       updatedId = editingCommitId;
     }
   }
   if (updatedId === null) {
-    if (mode === 'replace') {
-      committedItems = committedItems.filter(it => !(it.mode === 'replace' && it.pmIndex === targetMeta.index && (it.polyIdx || 0) === polyIdx));
+    if (mode === 'replace' && resolvedPmIndex !== null) {
+      committedItems = committedItems.filter(it => !(it.mode === 'replace' && it.pmIndex === resolvedPmIndex && (it.polyIdx || 0) === polyIdx));
     }
     const newId = commitSeq++;
     committedItems.push({
-      id: newId, pmIndex: targetMeta.index, polyIdx, basePmName: targetMeta.name,
+      id: newId, pmIndex: resolvedPmIndex, polyIdx, basePmName: resolvedBasePmName,
       mode, newKubu, newBang, finalName, points: ordered.map(p => ({ ...p })),
       selected: true
     });
@@ -2214,12 +2329,25 @@ function buildAddedOnlyFilename(targetItems) {
   return `${base}_追加枠_選択${targetItems.length}件.kml`;
 }
 
+function resolveSourcePlacemark(item, srcPms) {
+  if (item.pmIndex !== null && item.pmIndex !== undefined && srcPms[item.pmIndex]) {
+    return srcPms[item.pmIndex];
+  }
+  if (item.sourcePmXml) {
+    const tmpDoc = new DOMParser().parseFromString(item.sourcePmXml, "text/xml");
+    const pm = tmpDoc.getElementsByTagName('Placemark')[0] || tmpDoc.documentElement;
+    if (pm && pm.nodeName.endsWith('Placemark')) return pm;
+  }
+  return srcPms[0] || null;
+}
+
 function exportAddedItemsKml(targetItems) {
-  if (!rawKmlText) return alert('KMLが未読込です。');
+  const baseKmlText = rawKmlText || importedTemplateKmlText;
+  if (!baseKmlText) return alert('KMLが未読込です。');
   if (!targetItems || targetItems.length === 0) return alert('出力対象の追加枠が選択されていません。');
 
-  const srcDoc = new DOMParser().parseFromString(rawKmlText, "text/xml");
-  const outDoc = new DOMParser().parseFromString(rawKmlText, "text/xml");
+  const srcDoc = new DOMParser().parseFromString(baseKmlText, "text/xml");
+  const outDoc = new DOMParser().parseFromString(baseKmlText, "text/xml");
   const ns = outDoc.documentElement.namespaceURI || "http://www.opengis.net/kml/2.2";
 
   const srcPms = srcDoc.getElementsByTagName('Placemark');
@@ -2233,21 +2361,23 @@ function exportAddedItemsKml(targetItems) {
   const replacedPmMap = new Map();
 
   targetItems.forEach(item => {
-    const srcPm = srcPms[item.pmIndex];
+    const srcPm = resolveSourcePlacemark(item, srcPms);
     if (!srcPm) return;
 
     if (item.mode === 'replace') {
-      let cl = replacedPmMap.get(item.pmIndex);
+      const repKey = (item.pmIndex !== null && item.pmIndex !== undefined) ? `pm:${item.pmIndex}` : `id:${item.id}`;
+      let cl = replacedPmMap.get(repKey);
       if (!cl) {
         cl = outDoc.importNode(srcPm, true);
         container.appendChild(cl);
-        replacedPmMap.set(item.pmIndex, cl);
+        replacedPmMap.set(repKey, cl);
       }
       replacePolygonCoordsInPlacemark(cl, outDoc, ns, item.polyIdx || 0, item.points);
     } else if (item.mode === 'multigeom') {
       const polyEl = createPolygonElement(outDoc, ns, item.points);
-      if (groupedMultiGeom.has(item.pmIndex)) {
-        groupedMultiGeom.get(item.pmIndex).appendChild(polyEl);
+      const mgKey = (item.pmIndex !== null && item.pmIndex !== undefined) ? item.pmIndex : `id:${item.id}`;
+      if (groupedMultiGeom.has(mgKey)) {
+        groupedMultiGeom.get(mgKey).appendChild(polyEl);
       } else {
         const cl = outDoc.importNode(srcPm, true);
         let mg = cl.getElementsByTagName('MultiGeometry')[0];
@@ -2259,7 +2389,7 @@ function exportAddedItemsKml(targetItems) {
         }
         mg.appendChild(polyEl);
         container.appendChild(cl);
-        groupedMultiGeom.set(item.pmIndex, mg);
+        groupedMultiGeom.set(mgKey, mg);
       }
     } else {
       const polyEl = createPolygonElement(outDoc, ns, item.points);
@@ -2274,7 +2404,7 @@ function exportAddedItemsKml(targetItems) {
 
 // A. 選択した確定済み追加枠のみのKMLをダウンロード
 document.getElementById('btnExportAddedOnly').addEventListener('click', () => {
-  if (!rawKmlText) return alert('KMLが未読込です。');
+  if (!rawKmlText && !importedTemplateKmlText) return alert('KMLが未読込です。');
   if (committedItems.length === 0) return alert('確定済みの追加枠がまだありません。');
   const selectedItems = committedItems.filter(it => it.selected !== false);
   if (selectedItems.length === 0) return alert('出力したい追加枠にチェックを入れてください。');
