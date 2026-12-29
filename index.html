@@ -1,0 +1,1752 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>住宅地図 区分索引図リンク＆KML4隅確定ツール</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  body { margin: 0; display: flex; height: 100vh; font-family: "Meiryo", sans-serif; font-size: 12px; color: #222; overflow: hidden; }
+  /* 左ペイン: PDFビューア */
+  #pdfPane { width: 40%; height: 100%; display: flex; flex-direction: column; border-right: 2px solid #bbb; background: #525659; }
+  .pdf-bar { background: #2c2f33; color: #fff; padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .pdf-bar button { font-size: 11.5px; padding: 5px 8px; border-radius: 3px; border: 1px solid #666; background: #444; color: #fff; cursor: pointer; }
+  .pdf-bar button.active { background: #ff922b; color: #000; font-weight: bold; border-color: #fff; }
+  .pdf-bar button:hover:not(.active) { background: #5a5e63; }
+  #quickLinkBar {
+    background: #ede9fe; color: #3b0764; padding: 6px 8px; border-bottom: 2px solid #7048e8;
+    display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 11.5px;
+  }
+  #quickLinkBar.highlight-step { background: #fff3bf; border-bottom-color: #f08c00; }
+  #pdfStatus { background: #fff3cd; color: #664d03; padding: 6px 9px; font-size: 12px; border-bottom: 1px solid #ddd; font-weight: bold; line-height: 1.4; }
+  #pdfScroll { flex: 1; overflow: auto; position: relative; padding: 10px; box-sizing: border-box; }
+  #pdfCanvasWrap { position: relative; display: inline-block; }
+  #pdfViewCanvas { display: block; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.5); }
+  #pdfAnnotCanvas { position: absolute; top: 0; left: 0; cursor: crosshair; }
+
+  /* 中央ペイン: 地図 */
+  #map { flex: 1; height: 100%; }
+  #mapBanner {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    z-index: 1000; background: #7048e8; color: #fff; padding: 8px 16px;
+    border-radius: 20px; font-weight: bold; font-size: 12.5px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.35); display: none; pointer-events: none; white-space: nowrap;
+  }
+  #singleDlBanner {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    z-index: 1000; background: #0b7285; color: #fff; padding: 8px 16px;
+    border-radius: 20px; font-weight: bold; font-size: 12.5px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.35); display: none; pointer-events: none; white-space: nowrap;
+  }
+  #snapIndicator {
+    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
+    z-index: 1000; background: rgba(214, 51, 108, 0.92); color: #fff; padding: 4px 12px;
+    border-radius: 14px; font-weight: bold; font-size: 11.5px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.3); display: none; pointer-events: none;
+  }
+
+  /* 右ペイン: 操作パネル */
+  #sidebar { width: 385px; height: 100%; padding: 8px 10px; overflow-y: auto; background: #f4f6f8; border-left: 1px solid #ccc; box-sizing: border-box; }
+  h3 { margin: 0 0 6px; font-size: 14px; color: #004488; }
+  .box { background: #fff; padding: 8px 9px; border: 1px solid #d8dde2; border-radius: 5px; margin-bottom: 8px; }
+  .sec-title { font-weight: bold; margin-bottom: 5px; color: #333; border-bottom: 1px solid #eee; padding-bottom: 2px; }
+  .row { display: flex; gap: 5px; align-items: center; margin-bottom: 4px; }
+  .row > div { flex: 1; }
+  input[type="text"], input[type="number"], select { width: 100%; padding: 3px 5px; box-sizing: border-box; border: 1px solid #bbb; border-radius: 3px; font-size: 12px; }
+  input[type="range"] { width: 100%; margin: 2px 0; }
+  table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  th, td { border: 1px solid #ddd; padding: 2px 3px; text-align: center; }
+  th { background: #f0f2f5; font-size: 11px; }
+  td input { width: 100%; border: none; font-family: monospace; font-size: 11.5px; text-align: right; background: transparent; }
+  button.std { padding: 4px 7px; cursor: pointer; border: 1px solid #bbb; background: #fff; border-radius: 3px; font-size: 11.5px; white-space: nowrap; }
+  button.std:hover { background: #eee; }
+  .btn-primary { background: #0066cc !important; color: #fff !important; border-color: #0055aa !important; }
+  .btn-purple { background: #7048e8 !important; color: #fff !important; border-color: #5f3dc4 !important; font-weight: bold; }
+  .btn-purple:hover { background: #5f3dc4 !important; }
+  .btn-pink { background: #fff0f6 !important; color: #c2255c !important; border: 1px solid #f783ac !important; font-weight: bold; }
+  .btn-pink:hover { background: #ffdeeb !important; }
+  .btn-teal { background: #e3fafc !important; color: #0b7285 !important; border: 1px solid #66d9e8 !important; font-weight: bold; }
+  .btn-teal:hover { background: #c5f6fa !important; }
+  .btn-success { background: #218838 !important; color: #fff !important; border-color: #1e7e34 !important; width: 100%; padding: 7px !important; font-weight: bold; font-size: 12.5px !important; }
+  .btn-outline-green { background: #ebfbee !important; color: #1b6e2d !important; border: 1.5px solid #218838 !important; width: 100%; padding: 6px !important; font-weight: bold; font-size: 12px !important; margin-bottom: 5px; }
+  .btn-outline-green:hover { background: #d3f9d8 !important; }
+  .hint { color: #555; font-size: 11px; line-height: 1.35; }
+  .link-badge { background: #f3f0ff; color: #5f3dc4; border: 1px solid #d0bfff; padding: 5px 7px; border-radius: 4px; font-weight: bold; font-size: 11.5px; margin-bottom: 6px; }
+  .link-search-panel { background: #f8f6ff; border: 1px solid #d0bfff; border-radius: 4px; padding: 6px 7px; margin-bottom: 5px; }
+  .single-dl-panel { background: #f0fcff; border: 1px solid #99e9f2; border-radius: 4px; padding: 6px 7px; margin-top: 5px; }
+  .new-num-panel { background: #f0f7ff; border: 1px solid #b8daff; border-radius: 4px; padding: 6px 7px; margin: 5px 0; }
+  .dup-warn { color: #c92a2a; font-weight: bold; font-size: 11px; }
+  .dup-ok { color: #2b8a3e; font-weight: bold; font-size: 11px; }
+  .status-ok { background: #e6f4ea; color: #137333; border: 1px solid #b7dfbf; padding: 4px 6px; border-radius: 3px; margin-top: 5px; font-size: 11px; }
+  .status-warn { background: #fce8e6; color: #c5221f; border: 1px solid #f5c2c0; padding: 4px 6px; border-radius: 3px; margin-top: 5px; font-size: 11px; font-weight: bold; }
+  .vertex-label { background: rgba(0, 102, 204, 0.9); color: #fff; border-radius: 50%; text-align: center; line-height: 18px; font-weight: bold; border: 2px solid #fff; font-size: 11px; }
+  .center-handle { background: rgba(217, 119, 6, 0.9); color: #fff; border-radius: 4px; text-align: center; line-height: 20px; font-weight: bold; border: 2px solid #fff; }
+  .commit-item { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 3px 0; border-bottom: 1px dashed #eee; font-size: 11.5px; }
+  .commit-item-label { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; cursor: pointer; }
+  .commit-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .commit-item-actions { display: flex; gap: 3px; flex-shrink: 0; }
+  .commit-list-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+
+  /* トグルスイッチ共通スタイル */
+  .toggle-wrap { display: flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; }
+  .toggle-switch {
+    position: relative; width: 38px; height: 20px; background: #adb5bd;
+    border-radius: 20px; transition: background 0.2s; flex-shrink: 0;
+  }
+  .toggle-switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 16px; height: 16px; background: #fff; border-radius: 50%;
+    transition: transform 0.2s; box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+  }
+  input.toggle-input { display: none; }
+  input.toggle-input:checked + .toggle-switch { background: #d6336c; }
+  input.toggle-input.checked + .toggle-switch.teal { background: #0b7285; }
+  input.toggle-input:checked + .toggle-switch::after { transform: translateX(18px); }
+
+  .snap-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #fff0f6; border: 1px solid #fcc2d7; border-radius: 5px;
+    padding: 5px 8px; margin-bottom: 6px; transition: all 0.2s;
+  }
+  .snap-bar.off { background: #f1f3f5; border-color: #dee2e6; }
+  .snap-label-text { font-weight: bold; font-size: 12px; color: #a61e4d; }
+  .snap-bar.off .snap-label-text { color: #666; }
+</style>
+</head>
+<body>
+
+<!-- 左ペイン: PDFビューア -->
+<div id="pdfPane">
+  <div class="pdf-bar">
+    <input type="file" id="pdfFile" accept=".pdf" style="width:170px; font-size:11px; color:#fff;" />
+    <button id="btnPrevPage">◀</button>
+    <span id="pageInfo" style="font-size:11.5px;">0 / 0</span>
+    <button id="btnNextPage">▶</button>
+    <span style="margin-left:auto; font-size:11px;">表示倍率:</span>
+    <select id="pdfZoom" style="width:72px; padding:2px;">
+      <option value="0.4">全体</option>
+      <option value="0.75">75%</option>
+      <option value="1.0" selected>100%</option>
+      <option value="1.5">150%</option>
+      <option value="2.0">200%</option>
+    </select>
+  </div>
+  <div class="pdf-bar" style="background:#3a3f45; border-top:1px solid #555;">
+    <button id="modeRefPdf">① 近くの外枠(1ページ)を囲む</button>
+    <button id="modeLinkKml">② KML枠を番号検索/クリックでリンク</button>
+    <button id="modeInset">③ 追加したい別枠を囲む</button>
+  </div>
+
+  <div id="quickLinkBar">
+    <span style="font-weight:bold;">② 番号でリンク:</span>
+    <select id="quickKubuFilter" style="width:115px; padding:2px 4px;" title="区名で絞り込んでおくと番号だけで一発リンクできます">
+      <option value="">(すべての区)</option>
+    </select>
+    <input type="text" id="quickLinkInput" placeholder="番号(例:96)を入力→Enter" style="width:140px; padding:3px 5px;" />
+    <select id="quickLinkSelect" style="flex:1; min-width:110px; padding:2px 4px;">
+      <option value="">-- KML未読込 --</option>
+    </select>
+    <button class="std btn-purple" id="btnQuickLinkApply">リンク確定</button>
+  </div>
+
+  <div id="pdfStatus">左上の「ファイルを選択」から区分索引図（または住宅地図）PDFを読み込んでください。</div>
+  <div id="pdfScroll">
+    <div id="pdfCanvasWrap">
+      <canvas id="pdfViewCanvas"></canvas>
+      <canvas id="pdfAnnotCanvas"></canvas>
+    </div>
+  </div>
+</div>
+
+<!-- 中央ペイン: 地図 -->
+<div style="flex:1; position:relative; height:100%;">
+  <div id="mapBanner">② 番号を入力してEnterを押すか、地図上の赤い枠をクリックしてリンクしてください</div>
+  <div id="singleDlBanner">単体DLモード：クリックしたポリゴンのKMLをダウンロードします</div>
+  <div id="snapIndicator">◎ 既存KMLレイヤにスナップ中</div>
+  <div id="map" style="width:100%; height:100%;"></div>
+</div>
+
+<!-- 右ペイン: 操作パネル -->
+<div id="sidebar">
+  <h3>索引図リンク ＆ KML4隅確定ツール</h3>
+
+  <div class="box">
+    <div class="sec-title">1. 既存KML読込 ＆ 単体ポリゴンKML出力</div>
+    <input type="file" id="kmlFile" accept=".kml" style="margin-bottom:4px; width:100%; font-size:11.5px;" />
+    <div id="kmlStatus" class="hint" style="margin-bottom:5px; color:#0055aa; font-weight:bold;">KMLファイルを選択してください</div>
+    <div id="linkInfo" class="link-badge">基準リンク: 未設定（手順①→②でリンク）</div>
+
+    <div class="link-search-panel">
+      <div style="font-weight:bold; font-size:11px; color:#5f3dc4; margin-bottom:3px;">
+        手順② 基準にするKML枠を番号・名前で指定（地図クリック不要）:
+      </div>
+      <div class="row">
+        <div style="flex:0.9;">
+          <select id="sideKubuFilter" title="作業中の区を選ぶと番号だけで検索できます">
+            <option value="">(すべての区)</option>
+          </select>
+        </div>
+        <div style="flex:1.1;">
+          <input type="text" id="sideLinkInput" placeholder="番号や名前 (例: 96) → Enter" />
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:0;">
+        <div style="flex:1.4;">
+          <select id="sideLinkSelect"><option value="">-- KML未読込 --</option></select>
+        </div>
+        <button class="std btn-purple" id="btnSideLinkApply">この枠にリンク</button>
+      </div>
+    </div>
+
+    <!-- 既存KMLポリゴンのクリック単体DLパネル -->
+    <div class="single-dl-panel">
+      <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+        <label class="toggle-wrap" title="ONにすると地図上の既存ポリゴンをクリックした瞬間にその1件のKMLをダウンロードします">
+          <input type="checkbox" id="singleDlToggle" class="toggle-input" />
+          <span class="toggle-switch teal"></span>
+          <span id="singleDlLabel" style="font-weight:bold; font-size:11.5px; color:#0b7285;">ポリゴンクリックで単体DL: OFF</span>
+        </label>
+      </div>
+      <div class="row" style="margin-bottom:0;">
+        <span id="lastClickedKmlName" class="hint" style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">対象: 未選択</span>
+        <button class="std btn-teal" id="btnDownloadSelectedSingle">選択枠を単体DL</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-title">2. スナップ設定 ＆ 投影した別枠の微調整</div>
+
+    <div id="snapBar" class="snap-bar">
+      <label class="toggle-wrap" title="ONにすると頂点移動や平行移動時に既存のKML枠の角・辺へピタッと吸着します">
+        <input type="checkbox" id="snapToggle" class="toggle-input" checked />
+        <span class="toggle-switch"></span>
+        <span id="snapLabelText" class="snap-label-text">スナップ(吸着): ON</span>
+      </label>
+      <div style="display:flex; align-items:center; gap:3px;">
+        <span style="font-size:10.5px; color:#555;">吸着幅:</span>
+        <select id="snapTolSelect" style="width:66px; padding:1px 3px; font-size:11px;">
+          <option value="8">狭 (8px)</option>
+          <option value="15" selected>標準(15px)</option>
+          <option value="25">広 (25px)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row" style="margin-bottom:6px;">
+      <button class="std btn-pink" id="btnAutoAlignEdge" style="width:100%; padding:5px;" title="現在の枠の辺や頂点のうち、既存KML枠に近い側を隙間ゼロでピタッと接合します">
+        ◎ 近くの既存KML枠の辺・角へピタッと接合
+      </button>
+    </div>
+
+    <div class="row">
+      <label style="flex:1;"><input type="checkbox" id="transparentWhite" checked /> 白背景を透過</label>
+      <span style="width:60px; text-align:right;">画像濃度:</span>
+      <input type="range" id="overlayOpacity" min="0" max="1" step="0.05" value="0.8" style="flex:1;" />
+    </div>
+
+    <div style="background:#f8f9fb; padding:6px; border-radius:4px; border:1px solid #e1e4e8; margin-top:4px;">
+      <div class="row">
+        <span style="width:75px;">傾き角度(°)</span>
+        <input type="range" id="rotSlider" min="-90" max="90" step="0.2" value="0" style="flex:1.4;" />
+        <input type="number" id="rotNum" step="0.2" value="0" style="width:58px; flex:none;" />
+      </div>
+      <div class="row">
+        <span style="width:75px;">サイズ微調整(%)</span>
+        <input type="range" id="scaleSlider" min="50" max="150" step="0.5" value="100" style="flex:1.4;" />
+        <input type="number" id="scaleNum" step="0.5" value="100" style="width:58px; flex:none;" />
+      </div>
+      <div class="hint">※オレンジ「✚」で長方形を保ったまま移動（スナップ対応）、青丸「1〜4」で各角を個別に吸着。PDFなしで打つ場合は <button class="std" id="btnManualDraw" style="padding:1px 5px;">地図クリック4点指定</button></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-title">3. 4隅の緯度経度確認</div>
+    <table>
+      <thead><tr><th style="width:42px;">頂点</th><th>経度 (Lon)</th><th>緯度 (Lat)</th></tr></thead>
+      <tbody>
+        <tr><td>1(左上)</td><td><input id="lon0" type="text"></td><td><input id="lat0" type="text"></td></tr>
+        <tr><td>2(右上)</td><td><input id="lon1" type="text"></td><td><input id="lat1" type="text"></td></tr>
+        <tr><td>3(右下)</td><td><input id="lon2" type="text"></td><td><input id="lat2" type="text"></td></tr>
+        <tr><td>4(左下)</td><td><input id="lon3" type="text"></td><td><input id="lat3" type="text"></td></tr>
+      </tbody>
+    </table>
+    <div style="margin-top:5px; display:flex; gap:4px;">
+      <button class="std" id="btnApplyManual">手入力反映</button>
+      <button class="std" id="btnNormalize">時計回りに整列</button>
+      <button class="std" id="btnClear">クリア</button>
+    </div>
+    <div id="validationBox" class="hint" style="margin-top:5px;">別枠を投影または4隅を指定すると自動検証します。</div>
+  </div>
+
+  <div class="box">
+    <div class="sec-title">4. 登録方法・新しい番号の指定 ＆ KML保存</div>
+    <label style="font-weight:bold; display:block; margin-bottom:2px;">基準（近く）のページを選択:</label>
+    <div class="row">
+      <div style="flex:0.7;"><input type="text" id="searchFilter" placeholder="検索 (例: 96)" /></div>
+      <div style="flex:1.3;"><select id="targetPlacemark"><option value="">-- KML未読込 --</option></select></div>
+    </div>
+
+    <label style="font-weight:bold; display:block; margin-top:4px; margin-bottom:2px;">登録モード:</label>
+    <select id="mergeMode" style="margin-bottom:4px;">
+      <option value="newnumber" selected>新規ポリゴン（新しい番号を付与して追加）</option>
+      <option value="multigeom">既存ポリゴンに追加（選択ページのMultiGeometryに統合）</option>
+    </select>
+
+    <div id="newNumberPanel" class="new-num-panel">
+      <div class="row">
+        <div style="flex:1.1;">
+          <span style="font-size:11px; font-weight:bold;">区名 (kubu)</span>
+          <input type="text" id="newKubu" placeholder="例: 伏見区南部" />
+        </div>
+        <div style="flex:0.9;">
+          <span style="font-size:11px; font-weight:bold;">新番号 (bang)</span>
+          <input type="text" id="newBang" placeholder="例: 161" />
+        </div>
+      </div>
+      <div class="row" style="margin-top:3px; margin-bottom:2px;">
+        <span style="font-size:11px; color:#444;">自動採番:</span>
+        <button class="std" id="btnNextNear" title="選択ページの番号+1（使用中なら次の空き番）をセット">近く+1 (空き番)</button>
+        <button class="std" id="btnNextMax" title="その区の最大番号+1をセット">区の最大+1</button>
+        <button class="std" id="btnBranchNum" title="選択ページの枝番（例: 96-2）をセット">枝番(-2)</button>
+      </div>
+      <div style="margin-top:4px; font-size:11.5px;">
+        生成名: <b id="previewNewName" style="color:#004488;">-</b>
+        <span id="dupCheckMsg" style="margin-left:4px;"></span>
+      </div>
+    </div>
+
+    <button class="std btn-primary" id="btnCommit" style="width:100%; padding:6px; font-weight:bold; margin-top:3px;">この内容で確定リストに追加</button>
+    <div id="commitListContainer" style="margin:6px 0; max-height:150px; overflow-y:auto;">
+      <div class="hint">確定済み追加枠: 0件</div>
+    </div>
+    <button class="std btn-outline-green" id="btnExportAddedOnly">選択した追加枠のみのKMLをダウンロード</button>
+    <button class="std btn-success" id="btnExport">全体（元KML＋追加枠）のKMLをダウンロード</button>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.11.0/proj4.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script>
+// --- 0. 状態変数の初期化 ---
+let rawKmlText = "";
+let sourceKmlBaseName = "吉田地図";
+let placemarkMeta = [];
+let existingVertices = [];
+let existingSegments = [];
+
+let linkedRefMeta = null;
+let lastClickedPmIndex = null;
+let refPdfRect = null;
+let insetRect = null;
+
+let currentPoints = [];
+let baseUnrotatedCenterXY = null;
+let baseInsetSizeM = null;
+let baseGridAngleRad = 0;
+
+let vertexMarkers = [];
+let centerMarker = null;
+let previewPoly = null;
+let committedItems = [];
+let commitSeq = 1;
+let lastNumberStrategy = 'near';
+
+let activeMode = null;
+
+let pdfDoc = null;
+let currentPageNum = 1;
+const PDF_RENDER_SCALE = 2.5;
+const pdfViewCanvas = document.getElementById('pdfViewCanvas');
+const pdfAnnotCanvas = document.getElementById('pdfAnnotCanvas');
+let dragStartPx = null;
+let croppedRawCanvas = null;
+let croppedTransparentCanvas = null;
+
+// --- 1. 座標変換 (WGS84 <-> 平面直角座標系 第VI系 EPSG:6674 [m]) ---
+if (typeof proj4 !== 'undefined') {
+  proj4.defs("EPSG:6674", "+proj=tmerc +lat_0=36 +lon_0=136 +k=0.9999 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs");
+}
+function toXY(lon, lat) {
+  const [x, y] = proj4("EPSG:4326", "EPSG:6674", [lon, lat]);
+  return { x, y };
+}
+function toLonLat(x, y) {
+  const [lon, lat] = proj4("EPSG:6674", "EPSG:4326", [x, y]);
+  return { lon, lat };
+}
+
+// --- 2. 地図とレイヤー初期化 ---
+const gsiPale = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '国土地理院' });
+const gsiStd = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '国土地理院' });
+const gsiPhoto = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg', { maxZoom: 18, attribution: '国土地理院' });
+const map = L.map('map', { center: [34.985, 135.755], zoom: 13, layers: [gsiPale] });
+L.control.layers({ "地理院地図(淡色)": gsiPale, "地理院地図(標準)": gsiStd, "航空写真": gsiPhoto }).addTo(map);
+L.control.scale({ imperial: false }).addTo(map);
+
+const existingLayer = L.featureGroup().addTo(map);
+const linkedRefLayer = L.featureGroup().addTo(map);
+const targetHighlightLayer = L.featureGroup().addTo(map);
+const addedLayer = L.featureGroup().addTo(map);
+const snapGuideLayer = L.featureGroup().addTo(map);
+
+const PdfQuadOverlay = L.Layer.extend({
+  onAdd: function(targetMap) {
+    this._map = targetMap;
+    this._canvas = L.DomUtil.create('canvas', 'leaflet-pdf-overlay');
+    this._canvas.style.position = 'absolute';
+    this._canvas.style.pointerEvents = 'none';
+    this._canvas.style.zIndex = 350;
+    targetMap.getPanes().overlayPane.appendChild(this._canvas);
+    targetMap.on('move zoom viewreset resize', this.redraw, this);
+    this.redraw();
+  },
+  onRemove: function(targetMap) {
+    L.DomUtil.remove(this._canvas);
+    targetMap.off('move zoom viewreset resize', this.redraw, this);
+  },
+  redraw: function() {
+    if (!this._map || !this._canvas) return;
+    const size = this._map.getSize();
+    const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+    L.DomUtil.setPosition(this._canvas, topLeft);
+    this._canvas.width = size.x;
+    this._canvas.height = size.y;
+
+    const ctx = this._canvas.getContext('2d');
+    ctx.clearRect(0, 0, size.x, size.y);
+
+    const useTrans = document.getElementById('transparentWhite')?.checked;
+    const img = useTrans ? croppedTransparentCanvas : croppedRawCanvas;
+    if (!img || currentPoints.length !== 4) return;
+
+    const pts = currentPoints.map(p => this._map.latLngToContainerPoint([p.lat, p.lon]));
+    const [p0, p1, p2, p3] = pts;
+    const W = img.width, H = img.height;
+    ctx.globalAlpha = parseFloat(document.getElementById('overlayOpacity')?.value || '0.8');
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p3.x, p3.y); ctx.closePath();
+    ctx.clip();
+    ctx.setTransform((p1.x - p0.x) / W, (p1.y - p0.y) / W, (p3.x - p0.x) / H, (p3.y - p0.y) / H, p0.x, p0.y);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y); ctx.lineTo(p1.x, p1.y); ctx.closePath();
+    ctx.clip();
+    const e = p1.x + p3.x - p2.x, f = p1.y + p3.y - p2.y;
+    ctx.setTransform((p2.x - p3.x) / W, (p2.y - p3.y) / W, (p2.x - p1.x) / H, (p2.y - p1.y) / H, e, f);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+});
+const pdfOverlay = new PdfQuadOverlay().addTo(map);
+
+// --- 2b. ポリゴンクリック単体KMLダウンロード機能 ---
+const singleDlToggleEl = document.getElementById('singleDlToggle');
+function isSingleDlMode() { return singleDlToggleEl.checked; }
+
+function updateSingleDlBanner() {
+  const on = isSingleDlMode();
+  document.getElementById('singleDlLabel').textContent = `ポリゴンクリックで単体DL: ${on ? 'ON' : 'OFF'}`;
+  document.getElementById('singleDlBanner').style.display = on ? 'block' : 'none';
+}
+singleDlToggleEl.addEventListener('change', updateSingleDlBanner);
+
+function sanitizeFilenamePart(str) {
+  return String(str || 'unknown')
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_');
+}
+
+function downloadSinglePlacemarkKml(pmIndex) {
+  if (!rawKmlText) return alert('KMLが未読込です。');
+  const meta = placemarkMeta.find(m => m.index === Number(pmIndex));
+  if (!meta) return alert('対象のポリゴンが見つかりません。');
+
+  const srcDoc = new DOMParser().parseFromString(rawKmlText, "text/xml");
+  const outDoc = new DOMParser().parseFromString(rawKmlText, "text/xml");
+  const srcPms = srcDoc.getElementsByTagName('Placemark');
+  const targetSrcPm = srcPms[meta.index];
+  if (!targetSrcPm) return alert('元のPlacemark要素を取得できませんでした。');
+
+  const outPms = Array.from(outDoc.getElementsByTagName('Placemark'));
+  const container = (outPms.length > 0 && outPms[0].parentNode)
+    ? outPms[0].parentNode
+    : (outDoc.getElementsByTagName('Folder')[0] || outDoc.getElementsByTagName('Document')[0] || outDoc.documentElement);
+
+  outPms.forEach(pm => pm.parentNode && pm.parentNode.removeChild(pm));
+  container.appendChild(outDoc.importNode(targetSrcPm, true));
+
+  const fileName = `${sanitizeFilenamePart(sourceKmlBaseName)}_${sanitizeFilenamePart(meta.name)}.kml`;
+  downloadXmlDoc(outDoc, fileName);
+}
+
+document.getElementById('btnDownloadSelectedSingle').addEventListener('click', () => {
+  const targetIdx = lastClickedPmIndex !== null ? lastClickedPmIndex : (getTargetMeta()?.index ?? null);
+  if (targetIdx === null) return alert('ダウンロードしたいポリゴンを地図上でクリックするか、選択してください。');
+  downloadSinglePlacemarkKml(targetIdx);
+});
+
+// --- 3. スナップトグルUI制御 ＆ スナップ計算エンジン ---
+const snapToggleEl = document.getElementById('snapToggle');
+snapToggleEl.addEventListener('change', () => {
+  const isOn = snapToggleEl.checked;
+  const bar = document.getElementById('snapBar');
+  const lbl = document.getElementById('snapLabelText');
+  if (isOn) {
+    bar.classList.remove('off');
+    lbl.textContent = 'スナップ(吸着): ON';
+  } else {
+    bar.classList.add('off');
+    lbl.textContent = 'スナップ(吸着): OFF';
+    clearSnapFeedback();
+  }
+});
+
+function isSnapEnabled() { return snapToggleEl.checked; }
+function getSnapTolerancePx() { return parseInt(document.getElementById('snapTolSelect').value, 10) || 15; }
+
+let snapFeedbackTimer = null;
+function showSnapFeedback(info) {
+  snapGuideLayer.clearLayers();
+  const ind = document.getElementById('snapIndicator');
+  if (!info || !info.snapped) {
+    ind.style.display = 'none';
+    return;
+  }
+  if (info.segment) {
+    const [a, b] = info.segment;
+    L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
+      color: '#d6336c', weight: 5, opacity: 0.85, interactive: false
+    }).addTo(snapGuideLayer);
+  }
+  if (info.point) {
+    L.circleMarker([info.point.lat, info.point.lon], {
+      radius: info.type === 'vertex' ? 8 : 6,
+      color: '#d6336c', weight: 3, fillColor: '#fff', fillOpacity: 0.9, interactive: false
+    }).addTo(snapGuideLayer);
+  }
+  ind.textContent = info.label || (info.type === 'vertex' ? '◎ 既存KMLの頂点(角)にスナップ中' : '━ 既存KMLの辺(境界線)にスナップ中');
+  ind.style.display = 'block';
+}
+
+function clearSnapFeedback(delayMs = 0) {
+  if (snapFeedbackTimer) clearTimeout(snapFeedbackTimer);
+  if (delayMs > 0) {
+    snapFeedbackTimer = setTimeout(() => {
+      snapGuideLayer.clearLayers();
+      document.getElementById('snapIndicator').style.display = 'none';
+    }, delayMs);
+  } else {
+    snapGuideLayer.clearLayers();
+    document.getElementById('snapIndicator').style.display = 'none';
+  }
+}
+
+function snapSinglePoint(latlng, customTolPx = null) {
+  if (!isSnapEnabled() && customTolPx === null) {
+    return { lat: latlng.lat, lon: latlng.lng, snapped: false };
+  }
+  const tolPx = customTolPx !== null ? customTolPx : getSnapTolerancePx();
+  const ptPx = map.latLngToContainerPoint(latlng);
+
+  let bestV = null, minDistV = tolPx;
+  for (const v of existingVertices) {
+    const d = ptPx.distanceTo(map.latLngToContainerPoint([v.lat, v.lon]));
+    if (d <= minDistV) { minDistV = d; bestV = v; }
+  }
+  if (bestV) {
+    return { lat: bestV.lat, lon: bestV.lon, snapped: true, type: 'vertex', point: bestV, label: '◎ 既存KMLの角(頂点)にスナップ' };
+  }
+
+  let bestEdgePt = null, bestSeg = null, minDistE = tolPx;
+  const targetXY = toXY(latlng.lng, latlng.lat);
+  for (const [a, b] of existingSegments) {
+    const pA = map.latLngToContainerPoint([a.lat, a.lon]);
+    const pB = map.latLngToContainerPoint([b.lat, b.lon]);
+    const projPx = L.LineUtil.closestPointOnSegment(ptPx, pA, pB);
+    const dPx = ptPx.distanceTo(projPx);
+    if (dPx <= minDistE) {
+      minDistE = dPx;
+      const aXY = toXY(a.lon, a.lat), bXY = toXY(b.lon, b.lat);
+      const vx = bXY.x - aXY.x, vy = bXY.y - aXY.y;
+      const lenSq = vx * vx + vy * vy;
+      const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((targetXY.x - aXY.x) * vx + (targetXY.y - aXY.y) * vy) / lenSq));
+      bestEdgePt = toLonLat(aXY.x + t * vx, aXY.y + t * vy);
+      bestSeg = [a, b];
+    }
+  }
+  if (bestEdgePt) {
+    return { lat: bestEdgePt.lat, lon: bestEdgePt.lon, snapped: true, type: 'edge', point: bestEdgePt, segment: bestSeg, label: '━ 既存KMLの辺(境界線)にスナップ' };
+  }
+  return { lat: latlng.lat, lon: latlng.lng, snapped: false };
+}
+
+function snapPolygonTranslation(candidatePoints, customTolPx = null) {
+  if ((!isSnapEnabled() && customTolPx === null) || candidatePoints.length !== 4 || existingVertices.length === 0) {
+    return { points: candidatePoints, snapped: false };
+  }
+  const tolPx = customTolPx !== null ? customTolPx : getSnapTolerancePx();
+  const candXY = candidatePoints.map(p => toXY(p.lon, p.lat));
+
+  let bestVertexShift = null, minVDistPx = tolPx, hitVertex = null;
+  for (let i = 0; i < 4; i++) {
+    const cPx = map.latLngToContainerPoint([candidatePoints[i].lat, candidatePoints[i].lon]);
+    for (const v of existingVertices) {
+      const dPx = cPx.distanceTo(map.latLngToContainerPoint([v.lat, v.lon]));
+      if (dPx <= minVDistPx) {
+        minVDistPx = dPx;
+        const vXY = toXY(v.lon, v.lat);
+        bestVertexShift = { dx: vXY.x - candXY[i].x, dy: vXY.y - candXY[i].y };
+        hitVertex = v;
+      }
+    }
+  }
+  if (bestVertexShift) {
+    return {
+      points: candXY.map(p => toLonLat(p.x + bestVertexShift.dx, p.y + bestVertexShift.dy)),
+      snapped: true,
+      feedback: { snapped: true, type: 'vertex', point: hitVertex, label: '◎ 長方形を保ったまま既存KMLの角へ接合' }
+    };
+  }
+
+  let bestEdgeShift = null, minEDistPx = tolPx, hitSeg = null, hitPt = null;
+  for (let i = 0; i < 4; i++) {
+    const cPx = map.latLngToContainerPoint([candidatePoints[i].lat, candidatePoints[i].lon]);
+    for (const [a, b] of existingSegments) {
+      const pA = map.latLngToContainerPoint([a.lat, a.lon]);
+      const pB = map.latLngToContainerPoint([b.lat, b.lon]);
+      const projPx = L.LineUtil.closestPointOnSegment(cPx, pA, pB);
+      const dPx = cPx.distanceTo(projPx);
+      if (dPx <= minEDistPx) {
+        const aXY = toXY(a.lon, a.lat), bXY = toXY(b.lon, b.lat);
+        const vx = bXY.x - aXY.x, vy = bXY.y - aXY.y;
+        const lenSq = vx * vx + vy * vy;
+        if (lenSq === 0) continue;
+        const t = Math.max(0, Math.min(1, ((candXY[i].x - aXY.x) * vx + (candXY[i].y - aXY.y) * vy) / lenSq));
+        const projX = aXY.x + t * vx, projY = aXY.y + t * vy;
+        minEDistPx = dPx;
+        bestEdgeShift = { dx: projX - candXY[i].x, dy: projY - candXY[i].y };
+        hitSeg = [a, b];
+        hitPt = toLonLat(projX, projY);
+      }
+    }
+  }
+  if (bestEdgeShift) {
+    return {
+      points: candXY.map(p => toLonLat(p.x + bestEdgeShift.dx, p.y + bestEdgeShift.dy)),
+      snapped: true,
+      feedback: { snapped: true, type: 'edge', point: hitPt, segment: hitSeg, label: '━ 長方形を保ったまま既存KMLの辺へ接合' }
+    };
+  }
+  return { points: candidatePoints, snapped: false };
+}
+
+document.getElementById('btnAutoAlignEdge').addEventListener('click', () => {
+  if (currentPoints.length !== 4) return alert('先に別枠を投影するか、4隅を配置してください。');
+  if (existingSegments.length === 0) return alert('既存KMLが読み込まれていません。');
+  const res = snapPolygonTranslation(currentPoints, 35);
+  if (res.snapped) {
+    currentPoints = res.points;
+    rebuildMarkers();
+    showSnapFeedback(res.feedback);
+    clearSnapFeedback(2200);
+  } else {
+    alert('近く（画面上35ピクセル以内）に既存のKML枠が見つかりませんでした。もう少し既存枠の近くへ動かしてから押してください。');
+  }
+});
+
+// --- 4. モード切替制御 ＆ 番号検索リンク機能 ---
+function setMode(mode) {
+  activeMode = mode;
+  ['modeRefPdf', 'modeLinkKml', 'modeInset'].forEach(id => document.getElementById(id).classList.remove('active'));
+  document.getElementById('mapBanner').style.display = (mode === 'link_kml') ? 'block' : 'none';
+  const qBar = document.getElementById('quickLinkBar');
+  qBar.classList.toggle('highlight-step', mode === 'link_kml');
+  const st = document.getElementById('pdfStatus');
+
+  if (mode === 'ref_pdf') {
+    document.getElementById('modeRefPdf').classList.add('active');
+    st.textContent = '手順①：PDF上で、追加したい場所の「近くにある定型の外枠（1ページ分）」をマウスドラッグで囲んでください。';
+  } else if (mode === 'link_kml') {
+    document.getElementById('modeLinkKml').classList.add('active');
+    st.textContent = '手順②：上の「② 番号でリンク」にページ番号を入力してEnterを押すか、地図上の赤い枠をクリックしてください。';
+    const qInput = document.getElementById('quickLinkInput');
+    qInput.focus();
+    qInput.select();
+  } else if (mode === 'inset') {
+    document.getElementById('modeInset').classList.add('active');
+    st.textContent = '手順③：PDF上で「追加したい別枠（はみ出しエリア）」をドラッグで囲むと、地図上の該当位置へ自動投影されます！';
+  }
+}
+
+document.getElementById('modeRefPdf').addEventListener('click', () => setMode('ref_pdf'));
+document.getElementById('modeLinkKml').addEventListener('click', () => {
+  if (placemarkMeta.length === 0) return alert('右パネルから既存KMLファイルを読み込んでください。');
+  setMode('link_kml');
+});
+document.getElementById('modeInset').addEventListener('click', () => {
+  if (!refPdfRect || !linkedRefMeta) return alert('先に手順①と手順②で、近くの外枠（1ページ）とKML枠をリンクさせてください。');
+  setMode('inset');
+});
+
+function updateLinkBadge() {
+  const el = document.getElementById('linkInfo');
+  if (refPdfRect && linkedRefMeta) {
+    el.innerHTML = `基準リンク完了: <b>${linkedRefMeta.name}</b> と連動中`;
+    el.style.background = '#ebfbee'; el.style.color = '#2b8a3e'; el.style.borderColor = '#b2f2bb';
+  } else if (!refPdfRect && linkedRefMeta) {
+    el.innerHTML = `KML枠 <b>${linkedRefMeta.name}</b> 選択済 → <b>①でPDF側の外枠を囲んでください</b>`;
+    el.style.background = '#fff3bf'; el.style.color = '#e67700'; el.style.borderColor = '#ffd43b';
+  } else if (refPdfRect && !linkedRefMeta) {
+    el.innerHTML = `PDF外枠 選択済 → <b>番号検索(Enter)または地図クリックでKML枠をリンク</b>`;
+    el.style.background = '#fff3bf'; el.style.color = '#e67700'; el.style.borderColor = '#ffd43b';
+  } else {
+    el.innerHTML = `基準リンク: 未設定（手順①→②でリンク）`;
+    el.style.background = '#f3f0ff'; el.style.color = '#5f3dc4'; el.style.borderColor = '#d0bfff';
+  }
+}
+
+function applyReferenceLink(pmIndex, zoomTo = true) {
+  const meta = placemarkMeta.find(m => m.index === Number(pmIndex));
+  if (!meta) return alert('該当するKML枠が見つかりません。');
+
+  linkedRefMeta = meta;
+  linkedRefLayer.clearLayers();
+  const poly = L.polygon(meta.baseCorners.map(p => [p.lat, p.lon]), {
+    color: '#7048e8', weight: 4, fillColor: '#7950f2', fillOpacity: 0.24, interactive: false
+  }).bindTooltip(`基準リンク中: ${meta.name}`).addTo(linkedRefLayer);
+
+  if (zoomTo) map.fitBounds(poly.getBounds().pad(1.2));
+
+  document.getElementById('quickLinkSelect').value = meta.index;
+  document.getElementById('sideLinkSelect').value = meta.index;
+
+  selectTargetPlacemark(meta.index, false);
+  updateLinkBadge();
+  drawPdfAnnotations();
+
+  if (!refPdfRect) {
+    setMode('ref_pdf');
+    document.getElementById('pdfStatus').textContent = `KML枠「${meta.name}」をリンク先に指定しました！続いてPDF上で「${meta.name}」の外枠（1ページ）をドラッグで囲んでください。`;
+  } else {
+    if (insetRect) projectInsetByLinkedReference();
+    setMode('inset');
+  }
+}
+
+function filterReferenceCandidates(kubuFilter, queryText) {
+  const q = queryText.trim().toLowerCase();
+  const terms = q.split(/[\s_]+/).filter(Boolean);
+
+  let list = placemarkMeta.filter(m => {
+    if (kubuFilter && m.kubu !== kubuFilter) return false;
+    if (terms.length === 0) return true;
+    const targetStr = `${m.name} ${m.kubu} ${m.bang}`.toLowerCase();
+    return terms.every(t => targetStr.includes(t));
+  });
+
+  if (q) {
+    list.sort((a, b) => {
+      const aExact = (String(a.bang).toLowerCase() === q || a.name.toLowerCase() === q) ? 0 : 1;
+      const bExact = (String(b.bang).toLowerCase() === q || b.name.toLowerCase() === q) ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      return (parseInt(a.bang, 10) || 9999) - (parseInt(b.bang, 10) || 9999);
+    });
+  }
+  return list;
+}
+
+function syncLinkSearchUI(source) {
+  const qKubu = document.getElementById('quickKubuFilter');
+  const sKubu = document.getElementById('sideKubuFilter');
+  const qInput = document.getElementById('quickLinkInput');
+  const sInput = document.getElementById('sideLinkInput');
+
+  if (source === 'quick') { sKubu.value = qKubu.value; sInput.value = qInput.value; }
+  else if (source === 'side') { qKubu.value = sKubu.value; qInput.value = sInput.value; }
+
+  const matches = filterReferenceCandidates(qKubu.value, qInput.value);
+  [document.getElementById('quickLinkSelect'), document.getElementById('sideLinkSelect')].forEach(sel => {
+    const prev = sel.value;
+    sel.innerHTML = '';
+    if (matches.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = ''; opt.textContent = '(該当なし)';
+      sel.appendChild(opt);
+      return;
+    }
+    matches.forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m.index; opt.textContent = m.name;
+      sel.appendChild(opt);
+    });
+    if (!qInput.value.trim() && matches.some(m => String(m.index) === String(prev))) sel.value = prev;
+    else sel.value = matches[0].index;
+  });
+}
+
+function populateKubuFilters() {
+  const kubus = Array.from(new Set(placemarkMeta.map(m => m.kubu).filter(Boolean)));
+  [document.getElementById('quickKubuFilter'), document.getElementById('sideKubuFilter')].forEach(sel => {
+    sel.innerHTML = '<option value="">(すべての区)</option>';
+    kubus.forEach(k => {
+      const opt = document.createElement('option');
+      opt.value = k; opt.textContent = k;
+      sel.appendChild(opt);
+    });
+    if (kubus.length === 1) sel.value = kubus[0];
+  });
+}
+
+document.getElementById('quickKubuFilter').addEventListener('change', () => syncLinkSearchUI('quick'));
+document.getElementById('sideKubuFilter').addEventListener('change', () => syncLinkSearchUI('side'));
+document.getElementById('quickLinkInput').addEventListener('input', () => syncLinkSearchUI('quick'));
+document.getElementById('sideLinkInput').addEventListener('input', () => syncLinkSearchUI('side'));
+
+document.getElementById('quickLinkInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const val = document.getElementById('quickLinkSelect').value;
+    if (val !== '') applyReferenceLink(val, true);
+  }
+});
+document.getElementById('sideLinkInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const val = document.getElementById('sideLinkSelect').value;
+    if (val !== '') applyReferenceLink(val, true);
+  }
+});
+document.getElementById('quickLinkSelect').addEventListener('change', (e) => {
+  document.getElementById('sideLinkSelect').value = e.target.value;
+});
+document.getElementById('sideLinkSelect').addEventListener('change', (e) => {
+  document.getElementById('quickLinkSelect').value = e.target.value;
+});
+document.getElementById('btnQuickLinkApply').addEventListener('click', () => {
+  const val = document.getElementById('quickLinkSelect').value;
+  if (val !== '') applyReferenceLink(val, true);
+});
+document.getElementById('btnSideLinkApply').addEventListener('click', () => {
+  const val = document.getElementById('sideLinkSelect').value;
+  if (val !== '') applyReferenceLink(val, true);
+});
+
+// --- 5. PDF読み込み＆ドラッグ操作 ---
+if (typeof pdfjsLib !== 'undefined') {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
+document.getElementById('pdfFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const st = document.getElementById('pdfStatus');
+  try {
+    st.textContent = 'PDFを読み込み中...';
+    const buf = await file.arrayBuffer();
+    pdfDoc = await pdfjsLib.getDocument({
+      data: new Uint8Array(buf),
+      cMapUrl: 'https://unpkg.com/pdfjs-dist@3.11.174/cmaps/',
+      cMapPacked: true
+    }).promise;
+    currentPageNum = 1;
+    await renderPdfPage(currentPageNum);
+    autoMatchKubuFromPdfName(file.name);
+    setMode('ref_pdf');
+  } catch (err) {
+    console.error(err);
+    st.textContent = 'PDF読込エラー: ' + (err.message || err);
+  }
+});
+
+function autoMatchKubuFromPdfName(pdfFileName) {
+  if (placemarkMeta.length === 0) return;
+  const cleanPdf = pdfFileName.replace(/\.pdf$/i, '').replace(/[()（）\s_-]/g, '');
+  const kubus = Array.from(new Set(placemarkMeta.map(m => m.kubu).filter(Boolean)));
+  const matched = kubus.find(k => cleanPdf.includes(k.replace(/[()（）\s_-]/g, '')));
+  if (matched) {
+    document.getElementById('quickKubuFilter').value = matched;
+    syncLinkSearchUI('quick');
+  }
+}
+
+async function renderPdfPage(num) {
+  if (!pdfDoc) return;
+  const page = await pdfDoc.getPage(num);
+  const vp = page.getViewport({ scale: PDF_RENDER_SCALE });
+  pdfViewCanvas.width = vp.width; pdfViewCanvas.height = vp.height;
+  pdfAnnotCanvas.width = vp.width; pdfAnnotCanvas.height = vp.height;
+
+  await page.render({ canvasContext: pdfViewCanvas.getContext('2d'), viewport: vp }).promise;
+  document.getElementById('pageInfo').textContent = `${num} / ${pdfDoc.numPages}`;
+  applyPdfZoom();
+  refPdfRect = null; insetRect = null; linkedRefMeta = null;
+  linkedRefLayer.clearLayers();
+  updateLinkBadge();
+  drawPdfAnnotations();
+}
+
+function applyPdfZoom() {
+  if (!pdfViewCanvas.width) return;
+  const z = parseFloat(document.getElementById('pdfZoom').value);
+  const dispW = Math.round(pdfViewCanvas.width * z / PDF_RENDER_SCALE * 1.3);
+  const dispH = Math.round(pdfViewCanvas.height * z / PDF_RENDER_SCALE * 1.3);
+  pdfViewCanvas.style.width = dispW + 'px'; pdfViewCanvas.style.height = dispH + 'px';
+  pdfAnnotCanvas.style.width = dispW + 'px'; pdfAnnotCanvas.style.height = dispH + 'px';
+}
+document.getElementById('pdfZoom').addEventListener('change', applyPdfZoom);
+document.getElementById('btnPrevPage').addEventListener('click', () => { if (pdfDoc && currentPageNum > 1) renderPdfPage(--currentPageNum); });
+document.getElementById('btnNextPage').addEventListener('click', () => { if (pdfDoc && currentPageNum < pdfDoc.numPages) renderPdfPage(++currentPageNum); });
+
+function getPdfCanvasPx(e) {
+  const r = pdfAnnotCanvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) * (pdfAnnotCanvas.width / r.width),
+    y: (e.clientY - r.top) * (pdfAnnotCanvas.height / r.height)
+  };
+}
+
+pdfAnnotCanvas.addEventListener('mousedown', (e) => {
+  if (!pdfDoc) return;
+  if (activeMode === 'ref_pdf' || activeMode === 'inset') dragStartPx = getPdfCanvasPx(e);
+});
+
+pdfAnnotCanvas.addEventListener('mousemove', (e) => {
+  if (!dragStartPx) return;
+  const cur = getPdfCanvasPx(e);
+  drawPdfAnnotations({
+    x: Math.min(dragStartPx.x, cur.x), y: Math.min(dragStartPx.y, cur.y),
+    w: Math.abs(cur.x - dragStartPx.x), h: Math.abs(cur.y - dragStartPx.y)
+  });
+});
+
+pdfAnnotCanvas.addEventListener('mouseup', (e) => {
+  if (!dragStartPx) return;
+  const cur = getPdfCanvasPx(e);
+  const rect = {
+    x: Math.min(dragStartPx.x, cur.x), y: Math.min(dragStartPx.y, cur.y),
+    w: Math.abs(cur.x - dragStartPx.x), h: Math.abs(cur.y - dragStartPx.y)
+  };
+  dragStartPx = null;
+  if (rect.w < 8 || rect.h < 8) return;
+
+  if (activeMode === 'ref_pdf') {
+    refPdfRect = rect;
+    drawPdfAnnotations();
+    updateLinkBadge();
+    if (linkedRefMeta) setMode('inset');
+    else if (placemarkMeta.length > 0) setMode('link_kml');
+    else document.getElementById('pdfStatus').textContent = 'PDF上の外枠を記憶しました。右パネルからKMLを読み込んで番号検索でリンクしてください。';
+  } else if (activeMode === 'inset') {
+    insetRect = rect;
+    cropInsetImage(rect);
+    drawPdfAnnotations();
+    document.getElementById('rotSlider').value = 0; document.getElementById('rotNum').value = 0;
+    document.getElementById('scaleSlider').value = 100; document.getElementById('scaleNum').value = 100;
+    projectInsetByLinkedReference();
+    document.getElementById('pdfStatus').textContent = '地図へ投影しました！スナップON時は「✚」や青丸ドラッグで既存枠の辺・角へピタッと吸着します。';
+  }
+});
+
+function drawPdfAnnotations(tempRect = null) {
+  const ctx = pdfAnnotCanvas.getContext('2d');
+  ctx.clearRect(0, 0, pdfAnnotCanvas.width, pdfAnnotCanvas.height);
+
+  const drawBox = (r, color, label, dashed) => {
+    ctx.save();
+    ctx.strokeStyle = color; ctx.lineWidth = 3.5;
+    if (dashed) ctx.setLineDash([8, 5]);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(r.x, Math.max(0, r.y - 22), Math.min(260, label.length * 16 + 10), 20);
+    ctx.fillStyle = color; ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(label, r.x + 4, Math.max(15, r.y - 6));
+    ctx.restore();
+  };
+
+  if (refPdfRect) {
+    const lbl = linkedRefMeta ? `①基準: ${linkedRefMeta.name}` : '①基準外枠(番号入力でリンク)';
+    drawBox(refPdfRect, '#7048e8', lbl, true);
+  }
+  if (insetRect) drawBox(insetRect, '#0066cc', '③追加する別枠', false);
+  if (tempRect) drawBox(tempRect, activeMode === 'ref_pdf' ? '#7048e8' : '#0066cc', '範囲指定中...', false);
+}
+
+function cropInsetImage(r) {
+  const w = Math.max(1, Math.round(r.w)), h = Math.max(1, Math.round(r.h));
+  croppedRawCanvas = document.createElement('canvas');
+  croppedRawCanvas.width = w; croppedRawCanvas.height = h;
+  croppedRawCanvas.getContext('2d').drawImage(pdfViewCanvas, r.x, r.y, r.w, r.h, 0, 0, w, h);
+
+  croppedTransparentCanvas = document.createElement('canvas');
+  croppedTransparentCanvas.width = w; croppedTransparentCanvas.height = h;
+  const ctxTr = croppedTransparentCanvas.getContext('2d');
+  const imgData = croppedRawCanvas.getContext('2d').getImageData(0, 0, w, h);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const lum = (d[i] + d[i+1] + d[i+2]) / 3;
+    if (lum > 235) d[i+3] = 0;
+    else if (lum > 195) d[i+3] = Math.round((235 - lum) / 40 * 255);
+  }
+  ctxTr.putImageData(imgData, 0, 0);
+}
+
+// --- 6. 基準枠からの地図投影 ---
+function projectInsetByLinkedReference() {
+  if (!refPdfRect || !linkedRefMeta || !insetRect) return;
+
+  const base = normalizeClockwiseNW(linkedRefMeta.baseCorners);
+  const [nw, ne, se, sw] = base.map(p => toXY(p.lon, p.lat));
+
+  const vecE = { x: ne.x - nw.x, y: ne.y - nw.y };
+  const vecS = { x: sw.x - nw.x, y: sw.y - nw.y };
+  const refW_m = Math.hypot(vecE.x, vecE.y);
+  const refH_m = Math.hypot(vecS.x, vecS.y);
+  baseGridAngleRad = Math.atan2(vecE.y, vecE.x);
+
+  const u0 = (insetRect.x - refPdfRect.x) / refPdfRect.w;
+  const v0 = (insetRect.y - refPdfRect.y) / refPdfRect.h;
+  const u1 = (insetRect.x + insetRect.w - refPdfRect.x) / refPdfRect.w;
+  const v1 = (insetRect.y + insetRect.h - refPdfRect.y) / refPdfRect.h;
+
+  const mapPt = (u, v) => ({ x: nw.x + u * vecE.x + v * vecS.x, y: nw.y + u * vecE.y + v * vecS.y });
+  const p0 = mapPt(u0, v0), p1 = mapPt(u1, v0), p2 = mapPt(u1, v1), p3 = mapPt(u0, v1);
+
+  baseUnrotatedCenterXY = { x: (p0.x + p1.x + p2.x + p3.x) / 4, y: (p0.y + p1.y + p2.y + p3.y) / 4 };
+  baseInsetSizeM = { w: refW_m * (insetRect.w / refPdfRect.w), h: refH_m * (insetRect.h / refPdfRect.h) };
+
+  let projected = [p0, p1, p2, p3].map(p => toLonLat(p.x, p.y));
+  const bounds = L.latLngBounds([...linkedRefMeta.baseCorners, ...projected].map(p => [p.lat, p.lon]));
+  map.fitBounds(bounds.pad(0.4));
+
+  if (isSnapEnabled()) {
+    const snapRes = snapPolygonTranslation(projected);
+    if (snapRes.snapped) {
+      projected = snapRes.points;
+      showSnapFeedback(snapRes.feedback);
+      clearSnapFeedback(2000);
+    }
+  }
+  currentPoints = projected;
+  rebuildMarkers();
+}
+
+function applyRotAndScale() {
+  if (!baseInsetSizeM || currentPoints.length !== 4) return;
+  const cxy = currentPoints.map(p => toXY(p.lon, p.lat));
+  const cx = cxy.reduce((s, p) => s + p.x, 0) / 4, cy = cxy.reduce((s, p) => s + p.y, 0) / 4;
+
+  const rotDeg = parseFloat(document.getElementById('rotNum').value) || 0;
+  const scale = (parseFloat(document.getElementById('scaleNum').value) || 100) / 100;
+
+  const W = baseInsetSizeM.w * scale, H = baseInsetSizeM.h * scale;
+  const theta = baseGridAngleRad - (rotDeg * Math.PI / 180);
+  const eHat = { x: Math.cos(theta), y: Math.sin(theta) };
+  const sHat = { x: Math.sin(theta), y: -Math.cos(theta) };
+
+  const p0 = { x: cx - 0.5 * W * eHat.x - 0.5 * H * sHat.x, y: cy - 0.5 * W * eHat.y - 0.5 * H * sHat.y };
+  const p1 = { x: p0.x + W * eHat.x, y: p0.y + W * eHat.y };
+  const p2 = { x: p1.x + H * sHat.x, y: p1.y + H * sHat.y };
+  const p3 = { x: p0.x + H * sHat.x, y: p0.y + H * sHat.y };
+
+  currentPoints = [p0, p1, p2, p3].map(p => toLonLat(p.x, p.y));
+  rebuildMarkers();
+}
+
+function bindSliderAndNum(sliderId, numId) {
+  const sl = document.getElementById(sliderId), nm = document.getElementById(numId);
+  sl.addEventListener('input', () => { nm.value = sl.value; applyRotAndScale(); });
+  nm.addEventListener('input', () => { sl.value = nm.value; applyRotAndScale(); });
+}
+bindSliderAndNum('rotSlider', 'rotNum');
+bindSliderAndNum('scaleSlider', 'scaleNum');
+document.getElementById('transparentWhite').addEventListener('change', () => pdfOverlay.redraw());
+document.getElementById('overlayOpacity').addEventListener('input', () => pdfOverlay.redraw());
+
+// --- 7. KML読込・属性(kubu/bang)抽出・採番提案ロジック ---
+document.getElementById('kmlFile').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  sourceKmlBaseName = file.name.replace(/\.kml$/i, '') || '吉田地図';
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    rawKmlText = ev.target.result;
+    committedItems = [];
+    linkedRefMeta = null;
+    lastClickedPmIndex = null;
+    document.getElementById('lastClickedKmlName').textContent = '対象: 未選択';
+    linkedRefLayer.clearLayers();
+    updateLinkBadge();
+    renderCommittedList();
+    parseBaseKml(file.name);
+    if (refPdfRect) setMode('link_kml');
+  };
+  reader.readAsText(file, 'UTF-8');
+});
+
+function parseCoordText(text) {
+  return text.trim().split(/\s+/).map(s => {
+    const [lon, lat] = s.split(',').map(Number);
+    return { lon, lat };
+  }).filter(p => !isNaN(p.lon) && !isNaN(p.lat));
+}
+
+function extractKubuAndBang(pm, fallbackName) {
+  let kubu = "", bang = "";
+  const sds = pm.getElementsByTagName('SimpleData');
+  for (let i = 0; i < sds.length; i++) {
+    const attr = sds[i].getAttribute('name');
+    if (attr === 'kubu') kubu = sds[i].textContent.trim();
+    if (attr === 'bang') bang = sds[i].textContent.trim();
+  }
+  if (!kubu && !bang && fallbackName.includes('_')) {
+    const idx = fallbackName.lastIndexOf('_');
+    kubu = fallbackName.slice(0, idx); bang = fallbackName.slice(idx + 1);
+  } else if (!kubu && !bang) {
+    kubu = fallbackName;
+  }
+  return { kubu, bang };
+}
+
+function rebuildSnapTargets() {
+  existingVertices = []; existingSegments = [];
+  placemarkMeta.forEach(m => {
+    m.allPolys.forEach(pts => {
+      pts.forEach(p => existingVertices.push(p));
+      for (let k = 0; k < pts.length - 1; k++) existingSegments.push([pts[k], pts[k + 1]]);
+    });
+  });
+  committedItems.forEach(item => {
+    const pts = item.points;
+    pts.forEach(p => existingVertices.push(p));
+    for (let i = 0; i < 4; i++) existingSegments.push([pts[i], pts[(i + 1) % 4]]);
+  });
+}
+
+function parseBaseKml(fileName) {
+  existingLayer.clearLayers(); targetHighlightLayer.clearLayers(); addedLayer.clearLayers();
+  placemarkMeta = [];
+  const doc = new DOMParser().parseFromString(rawKmlText, "text/xml");
+  const pms = doc.getElementsByTagName('Placemark');
+
+  for (let i = 0; i < pms.length; i++) {
+    const name = pms[i].getElementsByTagName('name')[0]?.textContent.trim() || `Page_${i}`;
+    const { kubu, bang } = extractKubuAndBang(pms[i], name);
+    const coords = pms[i].getElementsByTagName('coordinates');
+    let first = null;
+    const allPolys = [];
+    for (let c = 0; c < coords.length; c++) {
+      const pts = parseCoordText(coords[c].textContent);
+      if (pts.length >= 4) {
+        if (!first) first = pts.slice(0, 4);
+        const poly = L.polygon(pts.map(p => [p.lat, p.lon]), { color: '#e03131', weight: 1.4, fillOpacity: 0.05 });
+        poly.bindTooltip(`${name} (クリックで${isSingleDlMode() ? '単体KML DL' : '選択'})`, { sticky: true });
+        poly.on('click', (ev) => {
+          if (activeMode === 'manual_map') return;
+          L.DomEvent.stopPropagation(ev);
+          lastClickedPmIndex = i;
+          document.getElementById('lastClickedKmlName').textContent = `対象: ${name}`;
+          if (isSingleDlMode()) {
+            downloadSinglePlacemarkKml(i);
+          } else {
+            onKmlPolygonClicked(i);
+          }
+        });
+        existingLayer.addLayer(poly);
+        allPolys.push(pts);
+      }
+    }
+    if (first) placemarkMeta.push({ index: i, name, kubu, bang, baseCorners: first, allPolys });
+  }
+
+  rebuildSnapTargets();
+  populateKubuFilters();
+
+  const pdfInput = document.getElementById('pdfFile');
+  if (pdfInput.files && pdfInput.files[0]) autoMatchKubuFromPdfName(pdfInput.files[0].name);
+  syncLinkSearchUI('quick');
+
+  document.getElementById('kmlStatus').textContent =
+    placemarkMeta.length > 0
+      ? `読込完了 (${fileName}): ${placemarkMeta.length}件の枠を表示`
+      : `枠が見つかりませんでした (${fileName})`;
+
+  updateDropdown();
+  if (existingLayer.getLayers().length > 0) map.fitBounds(existingLayer.getBounds());
+}
+
+function getUsedBangSet(kubu) {
+  const used = new Set();
+  placemarkMeta.forEach(m => { if (m.kubu === kubu) used.add(String(m.bang)); });
+  committedItems.forEach(item => { if (item.mode === 'newnumber' && item.newKubu === kubu) used.add(String(item.newBang)); });
+  return used;
+}
+
+function suggestNewNumber(strategy) {
+  lastNumberStrategy = strategy;
+  const meta = getTargetMeta();
+  if (!meta) return;
+
+  const kubu = document.getElementById('newKubu').value.trim() || meta.kubu;
+  document.getElementById('newKubu').value = kubu;
+  const used = getUsedBangSet(kubu);
+  const baseNum = parseInt(meta.bang, 10);
+
+  let suggested = "";
+  if (strategy === 'near') {
+    let n = isNaN(baseNum) ? 1 : baseNum + 1;
+    while (used.has(String(n))) n++;
+    suggested = String(n);
+  } else if (strategy === 'max') {
+    let maxN = 0;
+    used.forEach(b => { const parsed = parseInt(b, 10); if (!isNaN(parsed) && parsed > maxN) maxN = parsed; });
+    suggested = String(maxN + 1);
+  } else if (strategy === 'branch') {
+    const baseStr = meta.bang || '1';
+    let sub = 2;
+    while (used.has(`${baseStr}-${sub}`)) sub++;
+    suggested = `${baseStr}-${sub}`;
+  }
+
+  document.getElementById('newBang').value = suggested;
+  updateNewNamePreview();
+}
+
+function composeFinalName(kubu, bang) {
+  if (kubu && bang) return `${kubu}_${bang}`;
+  return kubu || bang || '新規枠';
+}
+
+function isNameOrNumberDuplicate(kubu, bang) {
+  const targetName = composeFinalName(kubu, bang);
+  const inBase = placemarkMeta.some(m => m.name === targetName || (m.kubu === kubu && String(m.bang) === String(bang)));
+  const inCommit = committedItems.some(it => it.mode === 'newnumber' && (it.finalName === targetName || (it.newKubu === kubu && String(it.newBang) === String(bang))));
+  return inBase || inCommit;
+}
+
+function updateNewNamePreview() {
+  const kubu = document.getElementById('newKubu').value.trim();
+  const bang = document.getElementById('newBang').value.trim();
+  const previewEl = document.getElementById('previewNewName');
+  const msgEl = document.getElementById('dupCheckMsg');
+
+  if (!kubu && !bang) { previewEl.textContent = '-'; msgEl.textContent = ''; return; }
+  const finalName = composeFinalName(kubu, bang);
+  previewEl.textContent = finalName;
+
+  if (!bang) { msgEl.className = 'dup-warn'; msgEl.textContent = '※番号を入力してください'; }
+  else if (isNameOrNumberDuplicate(kubu, bang)) { msgEl.className = 'dup-warn'; msgEl.textContent = '※既存番号と重複しています'; }
+  else { msgEl.className = 'dup-ok'; msgEl.textContent = '✓ 未使用の番号です'; }
+}
+
+document.getElementById('mergeMode').addEventListener('change', (e) => {
+  document.getElementById('newNumberPanel').style.display = (e.target.value === 'newnumber') ? 'block' : 'none';
+});
+document.getElementById('newKubu').addEventListener('input', updateNewNamePreview);
+document.getElementById('newBang').addEventListener('input', updateNewNamePreview);
+document.getElementById('btnNextNear').addEventListener('click', () => suggestNewNumber('near'));
+document.getElementById('btnNextMax').addEventListener('click', () => suggestNewNumber('max'));
+document.getElementById('btnBranchNum').addEventListener('click', () => suggestNewNumber('branch'));
+
+function onKmlPolygonClicked(pmIndex) {
+  if (activeMode === 'link_kml' || (refPdfRect && !linkedRefMeta)) applyReferenceLink(pmIndex, false);
+  else selectTargetPlacemark(pmIndex, false);
+}
+
+function updateDropdown() {
+  const terms = document.getElementById('searchFilter').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const sel = document.getElementById('targetPlacemark');
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const list = placemarkMeta.filter(m => terms.every(t => m.name.toLowerCase().includes(t)));
+  list.forEach(m => { const o = document.createElement('option'); o.value = m.index; o.textContent = m.name; sel.appendChild(o); });
+  if (list.some(m => String(m.index) === String(prev))) sel.value = prev;
+  else if (list.length > 0) { sel.value = list[0].index; onTargetPlacemarkChanged(false); }
+}
+document.getElementById('searchFilter').addEventListener('input', updateDropdown);
+document.getElementById('targetPlacemark').addEventListener('change', () => onTargetPlacemarkChanged(false));
+
+function selectTargetPlacemark(idx, zoom) {
+  const sel = document.getElementById('targetPlacemark');
+  if (![...sel.options].some(o => Number(o.value) === idx)) { document.getElementById('searchFilter').value = ''; updateDropdown(); }
+  sel.value = idx;
+  onTargetPlacemarkChanged(zoom);
+}
+function getTargetMeta() {
+  const idx = Number(document.getElementById('targetPlacemark').value);
+  return placemarkMeta.find(m => m.index === idx) || null;
+}
+function onTargetPlacemarkChanged(zoom) {
+  highlightTarget(zoom);
+  const meta = getTargetMeta();
+  if (meta) {
+    lastClickedPmIndex = meta.index;
+    document.getElementById('lastClickedKmlName').textContent = `対象: ${meta.name}`;
+    document.getElementById('newKubu').value = meta.kubu;
+    suggestNewNumber(lastNumberStrategy);
+  }
+}
+function highlightTarget(zoom) {
+  targetHighlightLayer.clearLayers();
+  const meta = getTargetMeta();
+  if (!meta) return;
+  meta.allPolys.forEach(pts => {
+    L.polygon(pts.map(p => [p.lat, p.lon]), { color: '#f59f00', weight: 2.5, dashArray: '6,4', fillOpacity: 0.08, interactive: false }).addTo(targetHighlightLayer);
+  });
+  if (zoom && targetHighlightLayer.getLayers().length > 0) map.fitBounds(targetHighlightLayer.getBounds().pad(0.8));
+}
+
+// --- 8. 4隅マーカー操作・検証・保存 ---
+function normalizeClockwiseNW(pts) {
+  if (pts.length !== 4) return pts;
+  const xy = pts.map(p => ({ ...toXY(p.lon, p.lat), orig: p }));
+  const cx = xy.reduce((s, p) => s + p.x, 0) / 4, cy = xy.reduce((s, p) => s + p.y, 0) / 4;
+  let area2 = 0;
+  for (let i = 0; i < 4; i++) area2 += (xy[i].x * xy[(i+1)%4].y - xy[(i+1)%4].x * xy[i].y);
+  const ord = area2 > 0 ? [...xy].reverse() : [...xy];
+  let best = 0, bestScore = -Infinity;
+  ord.forEach((p, i) => { const sc = (p.y - cy) - (p.x - cx); if (sc > bestScore) { bestScore = sc; best = i; } });
+  return [0, 1, 2, 3].map(k => ord[(best + k) % 4].orig);
+}
+
+function validateQuad(pts) {
+  if (pts.length !== 4) return { ok: false, msg: "4隅が未指定です。" };
+  const xy = pts.map(p => toXY(p.lon, p.lat));
+  const cross = (p, q, r) => (q.x - p.x)*(r.y - p.y) - (q.y - p.y)*(r.x - p.x);
+  const inter = (a, b, c, d) => {
+    const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
+    return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+  };
+  if (inter(xy[0], xy[1], xy[2], xy[3]) || inter(xy[1], xy[2], xy[3], xy[0])) {
+    return { ok: false, msg: "頂点がねじれています。「時計回りに整列」を押してください。" };
+  }
+  let area2 = 0;
+  for (let i = 0; i < 4; i++) area2 += (xy[i].x * xy[(i+1)%4].y - xy[(i+1)%4].x * xy[i].y);
+  const w = Math.hypot(xy[1].x - xy[0].x, xy[1].y - xy[0].y);
+  const h = Math.hypot(xy[3].x - xy[0].x, xy[3].y - xy[0].y);
+  return { ok: true, warn: area2 > 0, msg: `検証OK：約 ${w.toFixed(1)}m × ${h.toFixed(1)}m（面積 ${Math.round(Math.abs(area2)/2).toLocaleString()} m²）` };
+}
+
+function rebuildMarkers() {
+  vertexMarkers.forEach(m => map.removeLayer(m)); vertexMarkers = [];
+  if (centerMarker) { map.removeLayer(centerMarker); centerMarker = null; }
+
+  currentPoints.forEach((pt, idx) => {
+    const icon = L.divIcon({ className: 'vertex-label', html: String(idx + 1), iconSize: [18, 18], iconAnchor: [9, 9] });
+    const m = L.marker([pt.lat, pt.lon], { draggable: true, icon }).addTo(map);
+    m.on('drag', (ev) => {
+      const sn = snapSinglePoint(ev.target.getLatLng());
+      currentPoints[idx] = { lat: sn.lat, lon: sn.lon };
+      ev.target.setLatLng([sn.lat, sn.lon]);
+      showSnapFeedback(sn);
+      if (centerMarker && currentPoints.length === 4) {
+        centerMarker.setLatLng([currentPoints.reduce((s,p)=>s+p.lat,0)/4, currentPoints.reduce((s,p)=>s+p.lon,0)/4]);
+      }
+      updateUI();
+    });
+    m.on('dragend', () => clearSnapFeedback(700));
+    vertexMarkers.push(m);
+  });
+
+  if (currentPoints.length === 4) {
+    const cLat = currentPoints.reduce((s,p)=>s+p.lat,0)/4, cLon = currentPoints.reduce((s,p)=>s+p.lon,0)/4;
+    const cIcon = L.divIcon({ className: 'center-handle', html: '✚', iconSize: [20, 20], iconAnchor: [10, 10] });
+    centerMarker = L.marker([cLat, cLon], { draggable: true, icon: cIcon }).addTo(map);
+
+    let dragStartCenterXY = null, dragStartPtsXY = null;
+    centerMarker.on('dragstart', (ev) => {
+      dragStartCenterXY = toXY(ev.target.getLatLng().lng, ev.target.getLatLng().lat);
+      dragStartPtsXY = currentPoints.map(p => toXY(p.lon, p.lat));
+    });
+    centerMarker.on('drag', (ev) => {
+      const rawCenterXY = toXY(ev.target.getLatLng().lng, ev.target.getLatLng().lat);
+      const dx = rawCenterXY.x - dragStartCenterXY.x, dy = rawCenterXY.y - dragStartCenterXY.y;
+      const rawCand = dragStartPtsXY.map(xy => toLonLat(xy.x + dx, xy.y + dy));
+      const snapRes = snapPolygonTranslation(rawCand);
+      currentPoints = snapRes.points;
+      currentPoints.forEach((mv, i) => vertexMarkers[i].setLatLng([mv.lat, mv.lon]));
+      if (snapRes.snapped) {
+        centerMarker.setLatLng([currentPoints.reduce((s,p)=>s+p.lat,0)/4, currentPoints.reduce((s,p)=>s+p.lon,0)/4]);
+        showSnapFeedback(snapRes.feedback);
+      } else {
+        clearSnapFeedback();
+      }
+      updateUI();
+    });
+    centerMarker.on('dragend', () => clearSnapFeedback(700));
+  }
+  updateUI();
+}
+
+function updateUI() {
+  if (previewPoly) map.removeLayer(previewPoly);
+  if (currentPoints.length >= 2) {
+    previewPoly = L.polygon(currentPoints.map(p => [p.lat, p.lon]), { color: '#0066cc', weight: 2.2, fillOpacity: 0.1 }).addTo(map);
+  }
+  pdfOverlay.redraw();
+
+  for (let i = 0; i < 4; i++) {
+    document.getElementById(`lon${i}`).value = currentPoints[i] ? currentPoints[i].lon.toFixed(15) : '';
+    document.getElementById(`lat${i}`).value = currentPoints[i] ? currentPoints[i].lat.toFixed(15) : '';
+  }
+  const vb = document.getElementById('validationBox');
+  if (currentPoints.length === 4) {
+    const r = validateQuad(currentPoints);
+    vb.className = (!r.ok || r.warn) ? 'status-warn' : 'status-ok';
+    vb.textContent = r.msg;
+  } else {
+    vb.className = 'hint';
+    vb.textContent = '別枠を投影または4隅を指定すると自動検証します。';
+  }
+}
+
+document.getElementById('btnManualDraw').addEventListener('click', () => {
+  currentPoints = []; croppedRawCanvas = null; croppedTransparentCanvas = null;
+  rebuildMarkers(); setMode('manual_map');
+});
+
+map.on('mousemove', (e) => {
+  if (activeMode !== 'manual_map' || currentPoints.length >= 4) return;
+  showSnapFeedback(snapSinglePoint(e.latlng));
+});
+
+map.on('click', (e) => {
+  if (activeMode !== 'manual_map' || currentPoints.length >= 4) return;
+  const sn = snapSinglePoint(e.latlng);
+  currentPoints.push({ lat: sn.lat, lon: sn.lon });
+  clearSnapFeedback(500);
+  if (currentPoints.length === 4) {
+    const xy = currentPoints.map(p => toXY(p.lon, p.lat));
+    baseInsetSizeM = { w: Math.hypot(xy[1].x - xy[0].x, xy[1].y - xy[0].y), h: Math.hypot(xy[3].x - xy[0].x, xy[3].y - xy[0].y) };
+    baseGridAngleRad = Math.atan2(xy[1].y - xy[0].y, xy[1].x - xy[0].x);
+    setMode(null);
+  }
+  rebuildMarkers();
+});
+
+document.getElementById('btnClear').addEventListener('click', () => {
+  currentPoints = []; croppedRawCanvas = null; croppedTransparentCanvas = null;
+  insetRect = null; clearSnapFeedback(); drawPdfAnnotations(); rebuildMarkers();
+});
+document.getElementById('btnNormalize').addEventListener('click', () => {
+  if (currentPoints.length === 4) { currentPoints = normalizeClockwiseNW(currentPoints); rebuildMarkers(); }
+});
+document.getElementById('btnApplyManual').addEventListener('click', () => {
+  const pts = [];
+  for (let i = 0; i < 4; i++) {
+    const lon = parseFloat(document.getElementById(`lon${i}`).value), lat = parseFloat(document.getElementById(`lat${i}`).value);
+    if (isNaN(lon) || isNaN(lat)) return alert('座標値が不正です');
+    pts.push({ lon, lat });
+  }
+  currentPoints = pts; rebuildMarkers();
+});
+
+function buildCoordString(pts) {
+  return [...pts, pts[0]].map(p => `${p.lon.toFixed(15)},${p.lat.toFixed(15)}`).join(' ');
+}
+
+document.getElementById('btnCommit').addEventListener('click', () => {
+  const targetMeta = getTargetMeta();
+  if (!targetMeta || currentPoints.length !== 4) return alert('基準ページを選択し、4隅を配置してください。');
+  const ordered = normalizeClockwiseNW(currentPoints);
+  const chk = validateQuad(ordered);
+  if (!chk.ok) return alert(chk.msg);
+
+  const mode = document.getElementById('mergeMode').value;
+  let newKubu = targetMeta.kubu, newBang = targetMeta.bang, finalName = targetMeta.name;
+
+  if (mode === 'newnumber') {
+    newKubu = document.getElementById('newKubu').value.trim();
+    newBang = document.getElementById('newBang').value.trim();
+    if (!newBang) return alert('新しい番号（bang）を入力してください。');
+    finalName = composeFinalName(newKubu, newBang);
+    if (isNameOrNumberDuplicate(newKubu, newBang)) {
+      if (!confirm(`「${finalName}」は既存の番号または確定リストと重複しています。\nこのまま新規ポリゴンとして追加しますか？`)) return;
+    }
+  }
+
+  committedItems.push({
+    id: commitSeq++, pmIndex: targetMeta.index, basePmName: targetMeta.name,
+    mode, newKubu, newBang, finalName, points: ordered.map(p => ({ ...p })),
+    selected: true
+  });
+
+  rebuildSnapTargets();
+  clearSnapFeedback();
+  currentPoints = []; croppedRawCanvas = null; croppedTransparentCanvas = null;
+  insetRect = null; drawPdfAnnotations();
+  rebuildMarkers(); renderCommittedList();
+
+  if (mode === 'newnumber') suggestNewNumber(lastNumberStrategy);
+});
+
+function getCommittedItemLabel(item) {
+  return item.mode === 'newnumber' ? item.finalName : item.basePmName;
+}
+
+function updateExportAddedButtonLabel() {
+  const btn = document.getElementById('btnExportAddedOnly');
+  if (!btn) return;
+  const total = committedItems.length;
+  const selCount = committedItems.filter(it => it.selected !== false).length;
+  if (total === 0) {
+    btn.textContent = '選択した追加枠のみのKMLをダウンロード';
+  } else {
+    btn.textContent = `選択した追加枠のみのKMLをダウンロード (${selCount}/${total}件)`;
+  }
+}
+
+function renderCommittedList() {
+  addedLayer.clearLayers();
+  const c = document.getElementById('commitListContainer');
+  if (committedItems.length === 0) {
+    c.innerHTML = '<div class="hint">確定済み追加枠: 0件</div>';
+    updateExportAddedButtonLabel();
+    updateNewNamePreview();
+    return;
+  }
+
+  c.innerHTML = '';
+  const header = document.createElement('div');
+  header.className = 'commit-list-header';
+  header.innerHTML = `<span style="font-weight:bold;">確定済み追加枠: ${committedItems.length}件</span>`;
+  const bulkBtns = document.createElement('div');
+  bulkBtns.style.display = 'flex';
+  bulkBtns.style.gap = '3px';
+
+  const btnAllOn = document.createElement('button');
+  btnAllOn.className = 'std'; btnAllOn.style.padding = '1px 5px'; btnAllOn.style.fontSize = '10.5px';
+  btnAllOn.textContent = '全選択';
+  btnAllOn.onclick = () => { committedItems.forEach(it => it.selected = true); renderCommittedList(); };
+
+  const btnAllOff = document.createElement('button');
+  btnAllOff.className = 'std'; btnAllOff.style.padding = '1px 5px'; btnAllOff.style.fontSize = '10.5px';
+  btnAllOff.textContent = '全解除';
+  btnAllOff.onclick = () => { committedItems.forEach(it => it.selected = false); renderCommittedList(); };
+
+  bulkBtns.appendChild(btnAllOn);
+  bulkBtns.appendChild(btnAllOff);
+  header.appendChild(bulkBtns);
+  c.appendChild(header);
+
+  committedItems.forEach(item => {
+    if (item.selected === undefined) item.selected = true;
+    const itemLabel = getCommittedItemLabel(item);
+    const badgeText = item.mode === 'newnumber' ? `[新規] ${item.finalName}` : `[既存統合] ${item.basePmName}`;
+    const poly = L.polygon(item.points.map(p => [p.lat, p.lon]), {
+      color: item.selected ? '#218838' : '#868e96',
+      weight: item.selected ? 2.2 : 1.5,
+      fillColor: item.selected ? '#40c057' : '#adb5bd',
+      fillOpacity: item.selected ? 0.25 : 0.12
+    }).bindTooltip(`${badgeText} (単体DLモードONでクリック出力)`, { sticky: true });
+    poly.on('click', (ev) => {
+      if (activeMode === 'manual_map') return;
+      L.DomEvent.stopPropagation(ev);
+      if (isSingleDlMode()) {
+        exportAddedItemsKml([item]);
+      }
+    });
+    poly.addTo(addedLayer);
+
+    const d = document.createElement('div');
+    d.className = 'commit-item';
+
+    const lbl = document.createElement('label');
+    lbl.className = 'commit-item-label';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = item.selected;
+    chk.onchange = () => {
+      item.selected = chk.checked;
+      renderCommittedList();
+    };
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'commit-item-name';
+    nameSpan.title = `${itemLabel} (${item.mode === 'newnumber' ? '新規番号' : '既存統合'})`;
+    nameSpan.innerHTML = `<b>${itemLabel}</b> <span style="color:#666;font-size:10.5px;">(${item.mode === 'newnumber' ? '新規' : '統合'})</span>`;
+    lbl.appendChild(chk);
+    lbl.appendChild(nameSpan);
+
+    const actions = document.createElement('div');
+    actions.className = 'commit-item-actions';
+
+    const btnDl = document.createElement('button');
+    btnDl.className = 'std btn-teal';
+    btnDl.style.padding = '1px 5px';
+    btnDl.title = `「${itemLabel}」のみのKMLをダウンロード`;
+    btnDl.textContent = 'KML出力';
+    btnDl.onclick = () => exportAddedItemsKml([item]);
+
+    const btnDel = document.createElement('button');
+    btnDel.className = 'std';
+    btnDel.style.padding = '1px 5px';
+    btnDel.textContent = '取消';
+    btnDel.onclick = () => {
+      committedItems = committedItems.filter(x => x.id !== item.id);
+      rebuildSnapTargets();
+      renderCommittedList();
+      updateNewNamePreview();
+    };
+
+    actions.appendChild(btnDl);
+    actions.appendChild(btnDel);
+    d.appendChild(lbl);
+    d.appendChild(actions);
+    c.appendChild(d);
+  });
+
+  updateExportAddedButtonLabel();
+  updateNewNamePreview();
+}
+
+function createPolygonElement(doc, ns, pts) {
+  const polyEl = doc.createElementNS(ns, 'Polygon');
+  const outerEl = doc.createElementNS(ns, 'outerBoundaryIs');
+  const ringEl = doc.createElementNS(ns, 'LinearRing');
+  const coordEl = doc.createElementNS(ns, 'coordinates');
+  coordEl.textContent = buildCoordString(pts);
+  ringEl.appendChild(coordEl); outerEl.appendChild(ringEl); polyEl.appendChild(outerEl);
+  return polyEl;
+}
+
+function applyNewIdentityToPlacemark(pmEl, doc, ns, finalName, newKubu, newBang, polyEl) {
+  let nameEl = pmEl.getElementsByTagName('name')[0];
+  if (!nameEl) { nameEl = doc.createElementNS(ns, 'name'); pmEl.insertBefore(nameEl, pmEl.firstChild); }
+  nameEl.textContent = finalName;
+
+  const sds = pmEl.getElementsByTagName('SimpleData');
+  let hasKubu = false, hasBang = false;
+  for (let i = 0; i < sds.length; i++) {
+    const attr = sds[i].getAttribute('name');
+    if (attr === 'kubu') { sds[i].textContent = newKubu; hasKubu = true; }
+    if (attr === 'bang') { sds[i].textContent = newBang; hasBang = true; }
+  }
+  const schemaData = pmEl.getElementsByTagName('SchemaData')[0];
+  if (schemaData) {
+    if (!hasKubu && newKubu) { const sd = doc.createElementNS(ns, 'SimpleData'); sd.setAttribute('name', 'kubu'); sd.textContent = newKubu; schemaData.appendChild(sd); }
+    if (!hasBang && newBang) { const sd = doc.createElementNS(ns, 'SimpleData'); sd.setAttribute('name', 'bang'); sd.textContent = newBang; schemaData.appendChild(sd); }
+  }
+
+  let mg = pmEl.getElementsByTagName('MultiGeometry')[0];
+  if (!mg) {
+    Array.from(pmEl.getElementsByTagName('Polygon')).forEach(p => p.parentNode && p.parentNode.removeChild(p));
+    mg = doc.createElementNS(ns, 'MultiGeometry'); pmEl.appendChild(mg);
+  } else {
+    while (mg.firstChild) mg.removeChild(mg.firstChild);
+  }
+  mg.appendChild(polyEl);
+}
+
+function downloadXmlDoc(doc, filename) {
+  const xmlStr = new XMLSerializer().serializeToString(doc);
+  const blob = new Blob([xmlStr], { type: 'application/vnd.google-earth.kml+xml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+}
+
+function buildAddedOnlyFilename(targetItems) {
+  if (targetItems.length === 1) {
+    const label = sanitizeFilenamePart(getCommittedItemLabel(targetItems[0]));
+    return `${label}_追加.kml`;
+  }
+  const base = sanitizeFilenamePart(sourceKmlBaseName);
+  if (targetItems.length === committedItems.length) {
+    return `${base}_追加枠のみ.kml`;
+  }
+  return `${base}_追加枠_選択${targetItems.length}件.kml`;
+}
+
+function exportAddedItemsKml(targetItems) {
+  if (!rawKmlText) return alert('KMLが未読込です。');
+  if (!targetItems || targetItems.length === 0) return alert('出力対象の追加枠が選択されていません。');
+
+  const srcDoc = new DOMParser().parseFromString(rawKmlText, "text/xml");
+  const outDoc = new DOMParser().parseFromString(rawKmlText, "text/xml");
+  const ns = outDoc.documentElement.namespaceURI || "http://www.opengis.net/kml/2.2";
+
+  const srcPms = srcDoc.getElementsByTagName('Placemark');
+  const outPms = Array.from(outDoc.getElementsByTagName('Placemark'));
+  const container = (outPms.length > 0 && outPms[0].parentNode)
+    ? outPms[0].parentNode
+    : (outDoc.getElementsByTagName('Folder')[0] || outDoc.getElementsByTagName('Document')[0] || outDoc.documentElement);
+
+  outPms.forEach(pm => pm.parentNode && pm.parentNode.removeChild(pm));
+  const groupedMultiGeom = new Map();
+
+  targetItems.forEach(item => {
+    const srcPm = srcPms[item.pmIndex];
+    if (!srcPm) return;
+    const polyEl = createPolygonElement(outDoc, ns, item.points);
+
+    if (item.mode === 'multigeom') {
+      if (groupedMultiGeom.has(item.pmIndex)) {
+        groupedMultiGeom.get(item.pmIndex).appendChild(polyEl);
+      } else {
+        const cl = outDoc.importNode(srcPm, true);
+        let mg = cl.getElementsByTagName('MultiGeometry')[0];
+        if (!mg) {
+          Array.from(cl.getElementsByTagName('Polygon')).forEach(p => p.parentNode && p.parentNode.removeChild(p));
+          mg = outDoc.createElementNS(ns, 'MultiGeometry'); cl.appendChild(mg);
+        } else {
+          while (mg.firstChild) mg.removeChild(mg.firstChild);
+        }
+        mg.appendChild(polyEl);
+        container.appendChild(cl);
+        groupedMultiGeom.set(item.pmIndex, mg);
+      }
+    } else {
+      const cl = outDoc.importNode(srcPm, true);
+      applyNewIdentityToPlacemark(cl, outDoc, ns, item.finalName, item.newKubu, item.newBang, polyEl);
+      container.appendChild(cl);
+    }
+  });
+
+  downloadXmlDoc(outDoc, buildAddedOnlyFilename(targetItems));
+}
+
+// A. 選択した確定済み追加枠のみのKMLをダウンロード
+document.getElementById('btnExportAddedOnly').addEventListener('click', () => {
+  if (!rawKmlText) return alert('KMLが未読込です。');
+  if (committedItems.length === 0) return alert('確定済みの追加枠がまだありません。');
+  const selectedItems = committedItems.filter(it => it.selected !== false);
+  if (selectedItems.length === 0) return alert('出力したい追加枠にチェックを入れてください。');
+  exportAddedItemsKml(selectedItems);
+});
+
+// B. 全体（元KML＋追加枠）のKMLをダウンロード
+document.getElementById('btnExport').addEventListener('click', () => {
+  if (!rawKmlText) return alert('KMLが未読込です。');
+  const doc = new DOMParser().parseFromString(rawKmlText, "text/xml");
+  const ns = doc.documentElement.namespaceURI || "http://www.opengis.net/kml/2.2";
+  const pms = doc.getElementsByTagName('Placemark');
+
+  committedItems.forEach(item => {
+    const targetPm = pms[item.pmIndex];
+    if (!targetPm) return;
+    const polyEl = createPolygonElement(doc, ns, item.points);
+
+    if (item.mode === 'multigeom') {
+      let mg = targetPm.getElementsByTagName('MultiGeometry')[0];
+      if (!mg) { mg = doc.createElementNS(ns, 'MultiGeometry'); targetPm.appendChild(mg); }
+      mg.appendChild(polyEl);
+    } else {
+      const cl = targetPm.cloneNode(true);
+      applyNewIdentityToPlacemark(cl, doc, ns, item.finalName, item.newKubu, item.newBang, polyEl);
+      targetPm.parentNode.appendChild(cl);
+    }
+  });
+
+  downloadXmlDoc(doc, `${sanitizeFilenamePart(sourceKmlBaseName)}_追加更新済.kml`);
+});
+</script>
+</body>
+</html>
