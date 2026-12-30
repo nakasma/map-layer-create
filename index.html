@@ -182,7 +182,7 @@
 <div style="flex:1; position:relative; height:100%;">
   <div id="mapBanner">② 番号を入力してEnterを押すか、地図上の赤い枠・緑の確定追加枠をクリックしてリンクしてください</div>
   <div id="singleDlBanner">単体DLモード：クリックしたポリゴンのKMLをダウンロードします</div>
-  <div id="aspectBanner">縦横比合わせモード：基準にしたい他のポリゴンを地図上でクリックしてください</div>
+  <div id="aspectBanner">図形合わせモード：同じ大きさ・形にしたい他のポリゴンを地図上でクリックしてください</div>
   <div id="gmapBanner">📍 Googleマップモード：地図上でクリックした地点をGoogleマップで開きます</div>
   <div id="snapIndicator">◎ 既存KMLレイヤにスナップ中</div>
   <div id="map" style="width:100%; height:100%;"></div>
@@ -305,8 +305,8 @@
       <button class="std" id="btnClear">クリア</button>
     </div>
     <div style="margin-top:4px;">
-      <button class="std btn-orange" id="btnMatchAspect" style="width:100%; padding:5px;" title="押した後に地図上の他のポリゴンをクリックすると、現在の枠を同じ縦横比に修正します">
-        📐 他ポリゴンをクリックして同じ縦横比に修正
+      <button class="std btn-orange" id="btnMatchAspect" style="width:100%; padding:5px;" title="押した後に地図上の他のポリゴンをクリックすると、同じ大きさ・同じ形の図形に修正します（他ポリゴンと接している辺があればその辺を基準に固定）">
+        📐 他ポリゴンをクリックして同じ図形に修正
       </button>
     </div>
     <div class="hint" style="margin-top:3px;">※辺上の「3-4」等のハンドルをドラッグすると、2頂点同時に辺ごと移動できます。</div>
@@ -1568,48 +1568,155 @@ function syncEdgeAndCenterHandles(skipEdgeIdx = -1) {
   });
 }
 
+function distPointToSegXY(pt, a, b) {
+  const vx = b.x - a.x, vy = b.y - a.y;
+  const lenSq = vx * vx + vy * vy;
+  const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((pt.x - a.x) * vx + (pt.y - a.y) * vy) / lenSq));
+  return Math.hypot(pt.x - (a.x + t * vx), pt.y - (a.y + t * vy));
+}
+
+function getExistingSegmentsXY() {
+  return existingSegments.map(([a, b]) => [toXY(a.lon, a.lat), toXY(b.lon, b.lat)]);
+}
+
+function getExistingVerticesXY() {
+  return existingVertices.map(v => toXY(v.lon, v.lat));
+}
+
+function minDistToSegmentsXY(ptXY, segsXY) {
+  let minD = Infinity;
+  for (const [a, b] of segsXY) {
+    const d = distPointToSegXY(ptXY, a, b);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+function minDistToVerticesXY(ptXY, vertsXY) {
+  let minD = Infinity;
+  for (const v of vertsXY) {
+    const d = Math.hypot(ptXY.x - v.x, ptXY.y - v.y);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
 function applyAspectRatioFromCorners(refCorners, refName) {
   if (currentPoints.length !== 4) {
     setMode(null);
-    return alert('先に4隅を配置してから縦横比を合わせてください。');
+    return alert('先に4隅を配置してから図形を合わせてください。');
   }
   if (!refCorners || refCorners.length < 4) return alert('参照ポリゴンの4隅を取得できませんでした。');
 
   const refOrd = normalizeClockwiseNW(refCorners.slice(0, 4));
-  const [rnw, rne, , rsw] = refOrd.map(p => toXY(p.lon, p.lat));
-  const refW = Math.hypot(rne.x - rnw.x, rne.y - rnw.y);
-  const refH = Math.hypot(rsw.x - rnw.x, rsw.y - rnw.y);
+  const refXY = refOrd.map(p => toXY(p.lon, p.lat));
+  const refW = Math.hypot(refXY[1].x - refXY[0].x, refXY[1].y - refXY[0].y);
+  const refH = Math.hypot(refXY[3].x - refXY[0].x, refXY[3].y - refXY[0].y);
   if (refW <= 0 || refH <= 0) return alert('参照ポリゴンのサイズが無効です。');
-  const targetRatio = refW / refH;
 
   const curOrd = normalizeClockwiseNW(currentPoints);
   const curXY = curOrd.map(p => toXY(p.lon, p.lat));
-  const cx = curXY.reduce((s, p) => s + p.x, 0) / 4;
-  const cy = curXY.reduce((s, p) => s + p.y, 0) / 4;
-  const curW = Math.hypot(curXY[1].x - curXY[0].x, curXY[1].y - curXY[0].y);
-  const curH = Math.hypot(curXY[3].x - curXY[0].x, curXY[3].y - curXY[0].y);
-  const curArea = Math.max(1, curW * curH);
 
-  const newW = Math.sqrt(curArea * targetRatio);
-  const newH = Math.sqrt(curArea / targetRatio);
+  // 他のポリゴンと接している辺・角を検出（1.0m以内を接触とみなす）
+  const TOUCH_TOL_M = 1.0;
+  const segsXY = getExistingSegmentsXY();
+  const vertsXY = getExistingVerticesXY();
 
-  const theta = Math.atan2(curXY[1].y - curXY[0].y, curXY[1].x - curXY[0].x);
-  const eHat = { x: Math.cos(theta), y: Math.sin(theta) };
-  const sHat = { x: Math.sin(theta), y: -Math.cos(theta) };
+  const touchingEdges = [];
+  if (segsXY.length > 0) {
+    EDGE_DEFS.forEach((def, edgeIdx) => {
+      const a = curXY[def.i], b = curXY[def.j];
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const dA = minDistToSegmentsXY(a, segsXY);
+      const dM = minDistToSegmentsXY(mid, segsXY);
+      const dB = minDistToSegmentsXY(b, segsXY);
+      const hitCount = (dA <= TOUCH_TOL_M ? 1 : 0) + (dM <= TOUCH_TOL_M ? 1 : 0) + (dB <= TOUCH_TOL_M ? 1 : 0);
+      if (hitCount >= 2) {
+        touchingEdges.push({ edgeIdx, def, avgDist: (dA + dM + dB) / 3 });
+      }
+    });
+  }
 
-  const p0 = { x: cx - 0.5 * newW * eHat.x - 0.5 * newH * sHat.x, y: cy - 0.5 * newW * eHat.y - 0.5 * newH * sHat.y };
-  const p1 = { x: p0.x + newW * eHat.x, y: p0.y + newW * eHat.y };
-  const p2 = { x: p1.x + newH * sHat.x, y: p1.y + newH * sHat.y };
-  const p3 = { x: p0.x + newH * sHat.x, y: p0.y + newH * sHat.y };
+  let shiftX = 0, shiftY = 0;
+  let anchorDesc = '中心基準';
 
-  currentPoints = [p0, p1, p2, p3].map(p => toLonLat(p.x, p.y));
+  if (touchingEdges.length >= 2) {
+    // 隣接する2辺が接している場合は共有頂点を固定点にする
+    let sharedVertex = null;
+    for (let a = 0; a < touchingEdges.length && sharedVertex === null; a++) {
+      for (let b = a + 1; b < touchingEdges.length; b++) {
+        const e1 = touchingEdges[a].def, e2 = touchingEdges[b].def;
+        const pts1 = [e1.i, e1.j], pts2 = [e2.i, e2.j];
+        const common = pts1.find(v => pts2.includes(v));
+        if (common !== undefined) {
+          sharedVertex = common;
+          anchorDesc = `接している辺 ${e1.label}・${e2.label}（角${common + 1}）を基準`;
+          break;
+        }
+      }
+    }
+    if (sharedVertex !== null) {
+      shiftX = curXY[sharedVertex].x - refXY[sharedVertex].x;
+      shiftY = curXY[sharedVertex].y - refXY[sharedVertex].y;
+    } else {
+      touchingEdges.sort((x, y) => x.avgDist - y.avgDist);
+      const best = touchingEdges[0].def;
+      const curMid = { x: (curXY[best.i].x + curXY[best.j].x) / 2, y: (curXY[best.i].y + curXY[best.j].y) / 2 };
+      const refMid = { x: (refXY[best.i].x + refXY[best.j].x) / 2, y: (refXY[best.i].y + refXY[best.j].y) / 2 };
+      shiftX = curMid.x - refMid.x;
+      shiftY = curMid.y - refMid.y;
+      anchorDesc = `接している辺 ${best.label} を基準`;
+    }
+  } else if (touchingEdges.length === 1) {
+    const best = touchingEdges[0].def;
+    const vDistI = minDistToVerticesXY(curXY[best.i], vertsXY);
+    const vDistJ = minDistToVerticesXY(curXY[best.j], vertsXY);
+    if (vDistI <= TOUCH_TOL_M && vDistJ > TOUCH_TOL_M) {
+      shiftX = curXY[best.i].x - refXY[best.i].x;
+      shiftY = curXY[best.i].y - refXY[best.i].y;
+      anchorDesc = `接している辺 ${best.label}（角${best.i + 1}固定）を基準`;
+    } else if (vDistJ <= TOUCH_TOL_M && vDistI > TOUCH_TOL_M) {
+      shiftX = curXY[best.j].x - refXY[best.j].x;
+      shiftY = curXY[best.j].y - refXY[best.j].y;
+      anchorDesc = `接している辺 ${best.label}（角${best.j + 1}固定）を基準`;
+    } else {
+      const curMid = { x: (curXY[best.i].x + curXY[best.j].x) / 2, y: (curXY[best.i].y + curXY[best.j].y) / 2 };
+      const refMid = { x: (refXY[best.i].x + refXY[best.j].x) / 2, y: (refXY[best.i].y + refXY[best.j].y) / 2 };
+      shiftX = curMid.x - refMid.x;
+      shiftY = curMid.y - refMid.y;
+      anchorDesc = `接している辺 ${best.label} を基準`;
+    }
+  } else {
+    // 辺接触がない場合、頂点のみ接していればその角を基準、なければ中心基準
+    let snappedV = -1, minVD = TOUCH_TOL_M;
+    if (segsXY.length > 0) {
+      for (let k = 0; k < 4; k++) {
+        const d = minDistToSegmentsXY(curXY[k], segsXY);
+        if (d <= minVD) { minVD = d; snappedV = k; }
+      }
+    }
+    if (snappedV !== -1) {
+      shiftX = curXY[snappedV].x - refXY[snappedV].x;
+      shiftY = curXY[snappedV].y - refXY[snappedV].y;
+      anchorDesc = `接している角 ${snappedV + 1} を基準`;
+    } else {
+      const curCx = curXY.reduce((s, p) => s + p.x, 0) / 4;
+      const curCy = curXY.reduce((s, p) => s + p.y, 0) / 4;
+      const refCx = refXY.reduce((s, p) => s + p.x, 0) / 4;
+      const refCy = refXY.reduce((s, p) => s + p.y, 0) / 4;
+      shiftX = curCx - refCx;
+      shiftY = curCy - refCy;
+    }
+  }
+
+  currentPoints = refXY.map(p => toLonLat(p.x + shiftX, p.y + shiftY));
   syncBaseSizeFromCurrentPoints();
   setMode(null);
   rebuildMarkers();
 
   const vb = document.getElementById('validationBox');
   vb.className = 'status-ok';
-  vb.textContent = `縦横比修正OK：「${refName}」と同じ縦横比 (${newW.toFixed(1)}m × ${newH.toFixed(1)}m) に合わせました`;
+  vb.textContent = `図形修正OK：「${refName}」と同じ図形 (${refW.toFixed(1)}m × ${refH.toFixed(1)}m) に合わせました（${anchorDesc}）`;
 }
 
 document.getElementById('btnMatchAspect').addEventListener('click', () => {
