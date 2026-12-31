@@ -311,10 +311,13 @@
     </div>
     <div style="margin-top:5px; background:#f8f9fb; border:1px solid #dee2e6; border-radius:4px; padding:5px 6px;">
       <div style="font-size:11px; font-weight:bold; color:#333; margin-bottom:3px;">指定サイズ(m)でポリゴン設定:</div>
+      <div class="row" style="margin-bottom:3px; gap:3px;">
+        <button class="std btn-teal" id="btnPreset2000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:2,000（375m × 500m）の枠に設定">1:2,000 (375×500)</button>
+        <button class="std btn-teal" id="btnPreset4000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:4,000（825m × 1100m）の枠に設定">1:4,000 (825×1100)</button>
+      </div>
       <div class="row" style="margin-bottom:4px; gap:3px;">
-        <button class="std btn-teal" id="btnPreset2000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:2,000（375m × 500m）の枠に設定">1:2,000<br>(375×500)</button>
-        <button class="std btn-teal" id="btnPreset4000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:4,000（825m × 1100m）の枠に設定">1:4,000<br>(825×1100)</button>
-        <button class="std btn-teal" id="btnPreset8000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:8,000（1650m × 2200m）の枠に設定">1:8,000<br>(1650×2200)</button>
+        <button class="std btn-teal" id="btnPreset8000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:8,000（1650m × 2200m）の枠に設定">1:8,000 (1650×2200)</button>
+        <button class="std btn-teal" id="btnPreset12000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:12,000（2250m × 3000m）の枠に設定">1:12,000 (2250×3000)</button>
       </div>
       <div class="row" style="margin-bottom:0;">
         <span style="font-size:11px; white-space:nowrap;">横(m)</span>
@@ -1796,7 +1799,8 @@ document.getElementById('btnApplyCustomSize').addEventListener('click', () => {
 [
   { id: 'btnPreset2000', w: 375, h: 500 },
   { id: 'btnPreset4000', w: 825, h: 1100 },
-  { id: 'btnPreset8000', w: 1650, h: 2200 }
+  { id: 'btnPreset8000', w: 1650, h: 2200 },
+  { id: 'btnPreset12000', w: 2250, h: 3000 }
 ].forEach(({ id, w, h }) => {
   document.getElementById(id).addEventListener('click', () => {
     document.getElementById('customWidthM').value = w;
