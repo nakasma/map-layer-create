@@ -307,9 +307,12 @@
       <button class="std" id="btnNormalize">時計回りに整列</button>
       <button class="std" id="btnClear">クリア</button>
     </div>
-    <div style="margin-top:4px;">
-      <button class="std btn-orange" id="btnMatchAspect" style="width:100%; padding:5px;" title="押した後に地図上の他のポリゴンをクリックすると、同じ大きさ・同じ形の図形に修正します（他ポリゴンと接している辺があればその辺を基準に固定）">
-        📐 他ポリゴンをクリックして同じ図形に修正
+    <div class="row" style="margin-top:4px; margin-bottom:0; gap:4px;">
+      <button class="std btn-orange" id="btnMatchAspect" style="flex:1; padding:5px 3px; font-size:11px;" title="押した後に地図上の他のポリゴンをクリックすると、同じ大きさ・同じ形の図形に修正します（接している辺があればその辺を基準に固定）">
+        📐 他枠と同図形に修正
+      </button>
+      <button class="std btn-orange" id="btnMatchQuarter" style="flex:1; padding:5px 3px; font-size:11px;" title="押した後に地図上の他のポリゴンをクリックすると、相似で面積1/4（縦横1/2）の大きさに修正します（接している辺があればその辺を基準に固定）">
+        📐 他枠の1/4相似 (縦横1/2)
       </button>
     </div>
     <div style="margin-top:5px; background:#f8f9fb; border:1px solid #dee2e6; border-radius:4px; padding:5px 6px;">
@@ -771,6 +774,7 @@ function setMode(mode) {
   activeMode = mode;
   ['modeRefPdf', 'modeLinkKml', 'modeInset'].forEach(id => document.getElementById(id).classList.remove('active'));
   document.getElementById('btnMatchAspect')?.classList.toggle('active', mode === 'match_aspect');
+  document.getElementById('btnMatchQuarter')?.classList.toggle('active', mode === 'match_quarter');
   const gmapBtn = document.getElementById('btnGoogleMapMode');
   if (gmapBtn) {
     const isGmap = mode === 'google_maps';
@@ -780,7 +784,18 @@ function setMode(mode) {
       : '📍 地図クリックでGoogleマップを開く: OFF';
   }
   document.getElementById('mapBanner').style.display = (mode === 'link_kml') ? 'block' : 'none';
-  document.getElementById('aspectBanner').style.display = (mode === 'match_aspect') ? 'block' : 'none';
+  const aspectBanner = document.getElementById('aspectBanner');
+  if (aspectBanner) {
+    if (mode === 'match_aspect') {
+      aspectBanner.textContent = '図形合わせモード：同じ大きさ・形にしたい他のポリゴンを地図上でクリックしてください';
+      aspectBanner.style.display = 'block';
+    } else if (mode === 'match_quarter') {
+      aspectBanner.textContent = '1/4相似モード（縦横1/2）：基準にしたい他のポリゴンを地図上でクリックしてください';
+      aspectBanner.style.display = 'block';
+    } else {
+      aspectBanner.style.display = 'none';
+    }
+  }
   document.getElementById('gmapBanner').style.display = (mode === 'google_maps') ? 'block' : 'none';
   const qBar = document.getElementById('quickLinkBar');
   qBar.classList.toggle('highlight-step', mode === 'link_kml');
@@ -1332,7 +1347,11 @@ function renderExistingLayer() {
           return;
         }
         if (activeMode === 'match_aspect') {
-          applyAspectRatioFromCorners(pts.slice(0, 4), m.name);
+          applyAspectRatioFromCorners(pts.slice(0, 4), m.name, 1.0);
+          return;
+        }
+        if (activeMode === 'match_quarter') {
+          applyAspectRatioFromCorners(pts.slice(0, 4), m.name, 0.5);
           return;
         }
         lastClickedPmIndex = m.index;
@@ -1841,7 +1860,7 @@ function anchorTargetQuadXYToCurrent(refXY) {
   };
 }
 
-function applyAspectRatioFromCorners(refCorners, refName) {
+function applyAspectRatioFromCorners(refCorners, refName, scaleFactor = 1.0) {
   if (currentPoints.length !== 4) {
     setMode(null);
     return alert('先に4隅を配置してから図形を合わせてください。');
@@ -1849,7 +1868,13 @@ function applyAspectRatioFromCorners(refCorners, refName) {
   if (!refCorners || refCorners.length < 4) return alert('参照ポリゴンの4隅を取得できませんでした。');
 
   const refOrd = normalizeClockwiseNW(refCorners.slice(0, 4));
-  const refXY = refOrd.map(p => toXY(p.lon, p.lat));
+  const rawRefXY = refOrd.map(p => toXY(p.lon, p.lat));
+  const refCx = rawRefXY.reduce((s, p) => s + p.x, 0) / 4;
+  const refCy = rawRefXY.reduce((s, p) => s + p.y, 0) / 4;
+  const refXY = (scaleFactor === 1.0)
+    ? rawRefXY
+    : rawRefXY.map(p => ({ x: refCx + (p.x - refCx) * scaleFactor, y: refCy + (p.y - refCy) * scaleFactor }));
+
   const refW = Math.hypot(refXY[1].x - refXY[0].x, refXY[1].y - refXY[0].y);
   const refH = Math.hypot(refXY[3].x - refXY[0].x, refXY[3].y - refXY[0].y);
   if (refW <= 0 || refH <= 0) return alert('参照ポリゴンのサイズが無効です。');
@@ -1862,7 +1887,8 @@ function applyAspectRatioFromCorners(refCorners, refName) {
 
   const vb = document.getElementById('validationBox');
   vb.className = 'status-ok';
-  vb.textContent = `図形修正OK：「${refName}」と同じ図形 (${refW.toFixed(1)}m × ${refH.toFixed(1)}m) に合わせました（${res.anchorDesc}）`;
+  const modeDesc = (scaleFactor === 0.5) ? 'の1/4相似（縦横1/2）' : 'と同じ図形';
+  vb.textContent = `図形修正OK：「${refName}」${modeDesc} (${refW.toFixed(1)}m × ${refH.toFixed(1)}m) に合わせました（${res.anchorDesc}）`;
 }
 
 function applyCustomSizeMeters(widthM, heightM) {
@@ -1979,6 +2005,16 @@ document.getElementById('btnMatchAspect').addEventListener('click', () => {
   if (currentPoints.length !== 4) return alert('先に4隅を配置してから押してください。');
   if (placemarkMeta.length === 0 && committedItems.length === 0) return alert('参照できる他のポリゴンがありません。');
   setMode('match_aspect');
+});
+
+document.getElementById('btnMatchQuarter').addEventListener('click', () => {
+  if (activeMode === 'match_quarter') {
+    setMode(null);
+    return;
+  }
+  if (currentPoints.length !== 4) return alert('先に4隅を配置してから押してください。');
+  if (placemarkMeta.length === 0 && committedItems.length === 0) return alert('参照できる他のポリゴンがありません。');
+  setMode('match_quarter');
 });
 
 function rebuildMarkers() {
@@ -2563,7 +2599,11 @@ function renderCommittedList() {
         return;
       }
       if (activeMode === 'match_aspect') {
-        applyAspectRatioFromCorners(item.points, itemLabel);
+        applyAspectRatioFromCorners(item.points, itemLabel, 1.0);
+        return;
+      }
+      if (activeMode === 'match_quarter') {
+        applyAspectRatioFromCorners(item.points, itemLabel, 0.5);
         return;
       }
       if (isSingleDlMode()) {
