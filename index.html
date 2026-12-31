@@ -309,6 +309,21 @@
         📐 他ポリゴンをクリックして同じ図形に修正
       </button>
     </div>
+    <div style="margin-top:5px; background:#f8f9fb; border:1px solid #dee2e6; border-radius:4px; padding:5px 6px;">
+      <div style="font-size:11px; font-weight:bold; color:#333; margin-bottom:3px;">指定サイズ(m)でポリゴン設定:</div>
+      <div class="row" style="margin-bottom:4px; gap:3px;">
+        <button class="std btn-teal" id="btnPreset2000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:2,000（375m × 500m）の枠に設定">1:2,000<br>(375×500)</button>
+        <button class="std btn-teal" id="btnPreset4000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:4,000（825m × 1100m）の枠に設定">1:4,000<br>(825×1100)</button>
+        <button class="std btn-teal" id="btnPreset8000" style="flex:1; padding:3px 2px; font-size:10.5px;" title="縮尺 1:8,000（1650m × 2200m）の枠に設定">1:8,000<br>(1650×2200)</button>
+      </div>
+      <div class="row" style="margin-bottom:0;">
+        <span style="font-size:11px; white-space:nowrap;">横(m)</span>
+        <input type="number" id="customWidthM" value="1650" min="1" step="10" style="width:68px; flex:none;" />
+        <span style="font-size:11px; white-space:nowrap;">縦(m)</span>
+        <input type="number" id="customHeightM" value="2200" min="1" step="10" style="width:68px; flex:none;" />
+        <button class="std btn-primary" id="btnApplyCustomSize" style="flex:1;" title="現在の枠を指定サイズへ変更（未配置時は地図中央に新規配置）">サイズ設定</button>
+      </div>
+    </div>
     <div class="hint" style="margin-top:3px;">※辺上の「3-4」等のハンドルをドラッグすると、2頂点同時に辺ごと移動できます。</div>
     <div id="validationBox" class="hint" style="margin-top:5px;">別枠を投影または4隅を指定すると自動検証します。</div>
   </div>
@@ -1601,19 +1616,7 @@ function minDistToVerticesXY(ptXY, vertsXY) {
   return minD;
 }
 
-function applyAspectRatioFromCorners(refCorners, refName) {
-  if (currentPoints.length !== 4) {
-    setMode(null);
-    return alert('先に4隅を配置してから図形を合わせてください。');
-  }
-  if (!refCorners || refCorners.length < 4) return alert('参照ポリゴンの4隅を取得できませんでした。');
-
-  const refOrd = normalizeClockwiseNW(refCorners.slice(0, 4));
-  const refXY = refOrd.map(p => toXY(p.lon, p.lat));
-  const refW = Math.hypot(refXY[1].x - refXY[0].x, refXY[1].y - refXY[0].y);
-  const refH = Math.hypot(refXY[3].x - refXY[0].x, refXY[3].y - refXY[0].y);
-  if (refW <= 0 || refH <= 0) return alert('参照ポリゴンのサイズが無効です。');
-
+function anchorTargetQuadXYToCurrent(refXY) {
   const curOrd = normalizeClockwiseNW(currentPoints);
   const curXY = curOrd.map(p => toXY(p.lon, p.lat));
 
@@ -1641,7 +1644,6 @@ function applyAspectRatioFromCorners(refCorners, refName) {
   let anchorDesc = '中心基準';
 
   if (touchingEdges.length >= 2) {
-    // 隣接する2辺が接している場合は共有頂点を固定点にする
     let sharedVertex = null;
     for (let a = 0; a < touchingEdges.length && sharedVertex === null; a++) {
       for (let b = a + 1; b < touchingEdges.length; b++) {
@@ -1687,7 +1689,6 @@ function applyAspectRatioFromCorners(refCorners, refName) {
       anchorDesc = `接している辺 ${best.label} を基準`;
     }
   } else {
-    // 辺接触がない場合、頂点のみ接していればその角を基準、なければ中心基準
     let snappedV = -1, minVD = TOUCH_TOL_M;
     if (segsXY.length > 0) {
       for (let k = 0; k < 4; k++) {
@@ -1709,15 +1710,100 @@ function applyAspectRatioFromCorners(refCorners, refName) {
     }
   }
 
-  currentPoints = refXY.map(p => toLonLat(p.x + shiftX, p.y + shiftY));
+  return {
+    points: refXY.map(p => toLonLat(p.x + shiftX, p.y + shiftY)),
+    anchorDesc
+  };
+}
+
+function applyAspectRatioFromCorners(refCorners, refName) {
+  if (currentPoints.length !== 4) {
+    setMode(null);
+    return alert('先に4隅を配置してから図形を合わせてください。');
+  }
+  if (!refCorners || refCorners.length < 4) return alert('参照ポリゴンの4隅を取得できませんでした。');
+
+  const refOrd = normalizeClockwiseNW(refCorners.slice(0, 4));
+  const refXY = refOrd.map(p => toXY(p.lon, p.lat));
+  const refW = Math.hypot(refXY[1].x - refXY[0].x, refXY[1].y - refXY[0].y);
+  const refH = Math.hypot(refXY[3].x - refXY[0].x, refXY[3].y - refXY[0].y);
+  if (refW <= 0 || refH <= 0) return alert('参照ポリゴンのサイズが無効です。');
+
+  const res = anchorTargetQuadXYToCurrent(refXY);
+  currentPoints = res.points;
   syncBaseSizeFromCurrentPoints();
   setMode(null);
   rebuildMarkers();
 
   const vb = document.getElementById('validationBox');
   vb.className = 'status-ok';
-  vb.textContent = `図形修正OK：「${refName}」と同じ図形 (${refW.toFixed(1)}m × ${refH.toFixed(1)}m) に合わせました（${anchorDesc}）`;
+  vb.textContent = `図形修正OK：「${refName}」と同じ図形 (${refW.toFixed(1)}m × ${refH.toFixed(1)}m) に合わせました（${res.anchorDesc}）`;
 }
+
+function applyCustomSizeMeters(widthM, heightM) {
+  if (!(widthM > 0) || !(heightM > 0)) return alert('横(m)と縦(m)には正の数値を入力してください。');
+
+  if (currentPoints.length === 4) {
+    const curOrd = normalizeClockwiseNW(currentPoints);
+    const curXY = curOrd.map(p => toXY(p.lon, p.lat));
+    const theta = Math.atan2(curXY[1].y - curXY[0].y, curXY[1].x - curXY[0].x);
+    const eHat = { x: Math.cos(theta), y: Math.sin(theta) };
+    const sHat = { x: Math.sin(theta), y: -Math.cos(theta) };
+
+    const p0 = { x: -0.5 * widthM * eHat.x - 0.5 * heightM * sHat.x, y: -0.5 * widthM * eHat.y - 0.5 * heightM * sHat.y };
+    const p1 = { x: p0.x + widthM * eHat.x, y: p0.y + widthM * eHat.y };
+    const p2 = { x: p1.x + heightM * sHat.x, y: p1.y + heightM * sHat.y };
+    const p3 = { x: p0.x + heightM * sHat.x, y: p0.y + heightM * sHat.y };
+
+    const res = anchorTargetQuadXYToCurrent([p0, p1, p2, p3]);
+    currentPoints = res.points;
+    syncBaseSizeFromCurrentPoints();
+    setMode(null);
+    rebuildMarkers();
+
+    const vb = document.getElementById('validationBox');
+    vb.className = 'status-ok';
+    vb.textContent = `サイズ設定OK：${widthM.toFixed(1)}m × ${heightM.toFixed(1)}m に変更しました（${res.anchorDesc}）`;
+  } else {
+    const center = map.getCenter();
+    const cXY = toXY(center.lng, center.lat);
+    const hw = widthM / 2, hh = heightM / 2;
+    const p0 = { x: cXY.x - hw, y: cXY.y + hh };
+    const p1 = { x: cXY.x + hw, y: cXY.y + hh };
+    const p2 = { x: cXY.x + hw, y: cXY.y - hh };
+    const p3 = { x: cXY.x - hw, y: cXY.y - hh };
+
+    croppedRawCanvas = null; croppedTransparentCanvas = null;
+    insetRect = null; drawPdfAnnotations();
+    currentPoints = [p0, p1, p2, p3].map(p => toLonLat(p.x, p.y));
+    syncBaseSizeFromCurrentPoints();
+    setMode(null);
+    rebuildMarkers();
+    map.fitBounds(L.latLngBounds(currentPoints.map(p => [p.lat, p.lon])).pad(0.3), { maxZoom: 16 });
+
+    const vb = document.getElementById('validationBox');
+    vb.className = 'status-ok';
+    vb.textContent = `サイズ設定OK：地図中央に ${widthM.toFixed(1)}m × ${heightM.toFixed(1)}m の枠を配置しました`;
+  }
+}
+
+document.getElementById('btnApplyCustomSize').addEventListener('click', () => {
+  const w = parseFloat(document.getElementById('customWidthM').value);
+  const h = parseFloat(document.getElementById('customHeightM').value);
+  applyCustomSizeMeters(w, h);
+});
+
+[
+  { id: 'btnPreset2000', w: 375, h: 500 },
+  { id: 'btnPreset4000', w: 825, h: 1100 },
+  { id: 'btnPreset8000', w: 1650, h: 2200 }
+].forEach(({ id, w, h }) => {
+  document.getElementById(id).addEventListener('click', () => {
+    document.getElementById('customWidthM').value = w;
+    document.getElementById('customHeightM').value = h;
+    applyCustomSizeMeters(w, h);
+  });
+});
 
 document.getElementById('btnMatchAspect').addEventListener('click', () => {
   if (activeMode === 'match_aspect') {
