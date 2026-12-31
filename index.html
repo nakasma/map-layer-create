@@ -2275,7 +2275,40 @@ document.getElementById('btnCommit').addEventListener('click', () => {
 });
 
 function getCommittedItemLabel(item) {
-  return item.mode === 'newnumber' ? item.finalName : item.basePmName;
+  return item.finalName || item.basePmName || '名称未設定';
+}
+
+function renameCommittedItem(commitId) {
+  const item = committedItems.find(x => x.id === commitId);
+  if (!item) return;
+  const curName = getCommittedItemLabel(item);
+  const nextRaw = prompt('新しい名前を入力してください（例: 伏見区南部_161）:', curName);
+  if (nextRaw === null) return;
+  const nextName = nextRaw.trim();
+  if (!nextName) return alert('名前を空にはできません。');
+
+  item.finalName = nextName;
+  item.customRenamed = true;
+  if (nextName.includes('_')) {
+    const idx = nextName.lastIndexOf('_');
+    item.newKubu = nextName.slice(0, idx);
+    item.newBang = nextName.slice(idx + 1);
+  } else {
+    item.newKubu = '';
+    item.newBang = nextName;
+  }
+
+  if (editingCommitId === item.id && item.mode === 'newnumber') {
+    document.getElementById('newKubu').value = item.newKubu;
+    document.getElementById('newBang').value = item.newBang;
+    updateNewNamePreview();
+  }
+  populateKubuFilters();
+  syncLinkSearchUI('quick');
+  if (linkedRefMeta && linkedRefMeta.refKey === `commit:${item.id}`) {
+    applyReferenceLink(`commit:${item.id}`, false);
+  }
+  renderCommittedList();
 }
 
 function updateExportAddedButtonLabel() {
@@ -2340,8 +2373,8 @@ function renderCommittedList() {
     const itemLabel = getCommittedItemLabel(item);
     const isReplace = item.mode === 'replace';
     const badgeText = item.mode === 'newnumber'
-      ? `[新規] ${item.finalName}`
-      : (isReplace ? `[位置修正] ${item.basePmName}` : `[既存統合] ${item.basePmName}`);
+      ? `[新規] ${itemLabel}`
+      : (isReplace ? `[位置修正] ${itemLabel}` : `[既存統合] ${itemLabel}`);
     const activeColor = isReplace ? '#1c7ed6' : '#218838';
     const activeFill = isReplace ? '#339af0' : '#40c057';
     const poly = L.polygon(item.points.map(p => [p.lat, p.lon]), {
@@ -2400,10 +2433,18 @@ function renderCommittedList() {
     const actions = document.createElement('div');
     actions.className = 'commit-item-actions';
 
+    const btnRename = document.createElement('button');
+    btnRename.className = 'std';
+    btnRename.style.padding = '1px 4px';
+    btnRename.style.fontSize = '10px';
+    btnRename.title = `「${itemLabel}」の名前を変更`;
+    btnRename.textContent = '名前';
+    btnRename.onclick = () => renameCommittedItem(item.id);
+
     const btnEdit = document.createElement('button');
     btnEdit.className = 'std btn-orange';
     btnEdit.style.padding = '1px 4px';
-    btnEdit.style.fontSize = '10.5px';
+    btnEdit.style.fontSize = '10px';
     btnEdit.title = `「${itemLabel}」を4隅編集へ読み込んで修正`;
     btnEdit.textContent = '編集';
     btnEdit.onclick = () => loadCommittedItemForEdit(item.id);
@@ -2411,7 +2452,7 @@ function renderCommittedList() {
     const btnDl = document.createElement('button');
     btnDl.className = 'std btn-teal';
     btnDl.style.padding = '1px 4px';
-    btnDl.style.fontSize = '10.5px';
+    btnDl.style.fontSize = '10px';
     btnDl.title = `「${itemLabel}」のみのKMLをダウンロード`;
     btnDl.textContent = 'KML';
     btnDl.onclick = () => exportAddedItemsKml([item]);
@@ -2419,7 +2460,7 @@ function renderCommittedList() {
     const btnDel = document.createElement('button');
     btnDel.className = 'std';
     btnDel.style.padding = '1px 4px';
-    btnDel.style.fontSize = '10.5px';
+    btnDel.style.fontSize = '10px';
     btnDel.textContent = '取消';
     btnDel.onclick = () => {
       committedItems = committedItems.filter(x => x.id !== item.id);
@@ -2441,6 +2482,7 @@ function renderCommittedList() {
       updateNewNamePreview();
     };
 
+    actions.appendChild(btnRename);
     actions.appendChild(btnEdit);
     actions.appendChild(btnDl);
     actions.appendChild(btnDel);
@@ -2463,7 +2505,7 @@ function createPolygonElement(doc, ns, pts) {
   return polyEl;
 }
 
-function applyNewIdentityToPlacemark(pmEl, doc, ns, finalName, newKubu, newBang, polyEl) {
+function applyNameMetadataToPlacemark(pmEl, doc, ns, finalName, newKubu, newBang) {
   let nameEl = pmEl.getElementsByTagName('name')[0];
   if (!nameEl) { nameEl = doc.createElementNS(ns, 'name'); pmEl.insertBefore(nameEl, pmEl.firstChild); }
   nameEl.textContent = finalName;
@@ -2480,6 +2522,10 @@ function applyNewIdentityToPlacemark(pmEl, doc, ns, finalName, newKubu, newBang,
     if (!hasKubu && newKubu) { const sd = doc.createElementNS(ns, 'SimpleData'); sd.setAttribute('name', 'kubu'); sd.textContent = newKubu; schemaData.appendChild(sd); }
     if (!hasBang && newBang) { const sd = doc.createElementNS(ns, 'SimpleData'); sd.setAttribute('name', 'bang'); sd.textContent = newBang; schemaData.appendChild(sd); }
   }
+}
+
+function applyNewIdentityToPlacemark(pmEl, doc, ns, finalName, newKubu, newBang, polyEl) {
+  applyNameMetadataToPlacemark(pmEl, doc, ns, finalName, newKubu, newBang);
 
   let mg = pmEl.getElementsByTagName('MultiGeometry')[0];
   if (!mg) {
@@ -2563,6 +2609,7 @@ function exportAddedItemsKml(targetItems) {
         replacedPmMap.set(repKey, cl);
       }
       replacePolygonCoordsInPlacemark(cl, outDoc, ns, item.polyIdx || 0, item.points);
+      if (item.customRenamed) applyNameMetadataToPlacemark(cl, outDoc, ns, item.finalName, item.newKubu, item.newBang);
     } else if (item.mode === 'multigeom') {
       const polyEl = createPolygonElement(outDoc, ns, item.points);
       const mgKey = (item.pmIndex !== null && item.pmIndex !== undefined) ? item.pmIndex : `id:${item.id}`;
@@ -2570,6 +2617,7 @@ function exportAddedItemsKml(targetItems) {
         groupedMultiGeom.get(mgKey).appendChild(polyEl);
       } else {
         const cl = outDoc.importNode(srcPm, true);
+        if (item.customRenamed) applyNameMetadataToPlacemark(cl, outDoc, ns, item.finalName, item.newKubu, item.newBang);
         let mg = cl.getElementsByTagName('MultiGeometry')[0];
         if (!mg) {
           Array.from(cl.getElementsByTagName('Polygon')).forEach(p => p.parentNode && p.parentNode.removeChild(p));
@@ -2648,6 +2696,7 @@ function exportSingleExistingWithAddedKml(baseMeta, targetItems) {
     if (item.mode === 'replace') {
       if (item.pmIndex === baseMeta.index) {
         replacePolygonCoordsInPlacemark(basePmClone, outDoc, ns, item.polyIdx || 0, item.points);
+        if (item.customRenamed) applyNameMetadataToPlacemark(basePmClone, outDoc, ns, item.finalName, item.newKubu, item.newBang);
       } else {
         let cl = replacedPmMap.get(item.pmIndex);
         if (!cl) {
@@ -2656,6 +2705,7 @@ function exportSingleExistingWithAddedKml(baseMeta, targetItems) {
           replacedPmMap.set(item.pmIndex, cl);
         }
         replacePolygonCoordsInPlacemark(cl, outDoc, ns, item.polyIdx || 0, item.points);
+        if (item.customRenamed) applyNameMetadataToPlacemark(cl, outDoc, ns, item.finalName, item.newKubu, item.newBang);
       }
     } else if (item.mode === 'multigeom' && item.pmIndex === baseMeta.index) {
       const polyEl = createPolygonElement(outDoc, ns, item.points);
@@ -2666,12 +2716,14 @@ function exportSingleExistingWithAddedKml(baseMeta, targetItems) {
         basePmClone.appendChild(mg);
       }
       mg.appendChild(polyEl);
+      if (item.customRenamed) applyNameMetadataToPlacemark(basePmClone, outDoc, ns, item.finalName, item.newKubu, item.newBang);
     } else if (item.mode === 'multigeom') {
       const polyEl = createPolygonElement(outDoc, ns, item.points);
       if (groupedMultiGeom.has(item.pmIndex)) {
         groupedMultiGeom.get(item.pmIndex).appendChild(polyEl);
       } else {
         const cl = outDoc.importNode(srcPm, true);
+        if (item.customRenamed) applyNameMetadataToPlacemark(cl, outDoc, ns, item.finalName, item.newKubu, item.newBang);
         let mg = cl.getElementsByTagName('MultiGeometry')[0];
         if (!mg) {
           Array.from(cl.getElementsByTagName('Polygon')).forEach(p => p.parentNode && p.parentNode.removeChild(p));
@@ -2718,11 +2770,13 @@ document.getElementById('btnExport').addEventListener('click', () => {
 
     if (item.mode === 'replace') {
       replacePolygonCoordsInPlacemark(targetPm, doc, ns, item.polyIdx || 0, item.points);
+      if (item.customRenamed) applyNameMetadataToPlacemark(targetPm, doc, ns, item.finalName, item.newKubu, item.newBang);
     } else if (item.mode === 'multigeom') {
       const polyEl = createPolygonElement(doc, ns, item.points);
       let mg = targetPm.getElementsByTagName('MultiGeometry')[0];
       if (!mg) { mg = doc.createElementNS(ns, 'MultiGeometry'); targetPm.appendChild(mg); }
       mg.appendChild(polyEl);
+      if (item.customRenamed) applyNameMetadataToPlacemark(targetPm, doc, ns, item.finalName, item.newKubu, item.newBang);
     } else {
       const polyEl = createPolygonElement(doc, ns, item.points);
       const cl = targetPm.cloneNode(true);
