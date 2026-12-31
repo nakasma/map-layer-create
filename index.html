@@ -101,6 +101,9 @@
   .btn-gmap { background: #e8f0fe !important; color: #1967d2 !important; border: 1px solid #8ab4f8 !important; font-weight: bold; }
   .btn-gmap:hover { background: #d2e3fc !important; }
   .btn-gmap.active { background: #1a73e8 !important; color: #fff !important; border-color: #1557b0 !important; }
+  .btn-danger { background: #fff5f5 !important; color: #c92a2a !important; border: 1px solid #ffa8a8 !important; font-weight: bold; }
+  .btn-danger:hover { background: #ffe3e3 !important; }
+  button.std:disabled { opacity: 0.5; cursor: not-allowed; }
   .commit-item { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 3px 0; border-bottom: 1px dashed #eee; font-size: 11.5px; }
   .commit-item-label { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; cursor: pointer; }
   .commit-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -355,9 +358,17 @@
       <div style="flex:0.7;"><input type="text" id="searchFilter" placeholder="検索 (例: 96)" /></div>
       <div style="flex:1.3;"><select id="targetPlacemark"><option value="">-- KML未読込 --</option></select></div>
     </div>
-    <div style="margin-bottom:5px;">
+    <div style="margin-bottom:4px;">
       <button class="std btn-purple" id="btnLoadExistingForEdit" style="width:100%; padding:5px;" title="選択中の既存ポリゴンを4隅ハンドル付きで読み込み、位置や形を修正します">
         ✏ 選択中の既存レイヤの位置を修正（4隅編集へ読込）
+      </button>
+    </div>
+    <div class="row" style="margin-bottom:5px; gap:4px;">
+      <button class="std btn-danger" id="btnDeleteExisting" style="flex:1.1; padding:4px;" title="選択中の既存ポリゴン1枠を削除します（全体KML出力にも反映）">
+        🗑 選択中の既存1枠を削除
+      </button>
+      <button class="std" id="btnUndoDeleteExisting" style="flex:0.9; padding:4px;" disabled title="直前に削除した既存ポリゴンを元に戻します">
+        ↩ 削除を戻す (0)
       </button>
     </div>
 
@@ -437,6 +448,7 @@ let centerMarker = null;
 let dragAxisLock = 'free';
 let previewPoly = null;
 let committedItems = [];
+let deletedExistingStack = [];
 let commitSeq = 1;
 let lastNumberStrategy = 'near';
 
@@ -799,17 +811,32 @@ document.getElementById('modeInset').addEventListener('click', () => {
   setMode('inset');
 });
 
+function isExistingPolyDeleted(pmIndex, polyIdx) {
+  return deletedExistingStack.some(d => d.pmIndex === pmIndex && d.polyIdx === polyIdx);
+}
+
+function isPlacemarkFullyDeleted(meta) {
+  if (!meta || !meta.allPolys || meta.allPolys.length === 0) return true;
+  return meta.allPolys.every((_, pIdx) => isExistingPolyDeleted(meta.index, pIdx));
+}
+
 function getAllReferenceCandidates() {
-  const kmlList = placemarkMeta.map(m => ({
-    refKey: `kml:${m.index}`,
-    source: 'kml',
-    pmIndex: m.index,
-    name: m.name,
-    displayName: m.name,
-    kubu: m.kubu,
-    bang: m.bang,
-    baseCorners: m.baseCorners
-  }));
+  const kmlList = placemarkMeta
+    .filter(m => !isPlacemarkFullyDeleted(m))
+    .map(m => {
+      const firstAliveIdx = m.allPolys.findIndex((_, pIdx) => !isExistingPolyDeleted(m.index, pIdx));
+      const corners = (firstAliveIdx >= 0 ? m.allPolys[firstAliveIdx].slice(0, 4) : m.baseCorners);
+      return {
+        refKey: `kml:${m.index}`,
+        source: 'kml',
+        pmIndex: m.index,
+        name: m.name,
+        displayName: m.name,
+        kubu: m.kubu,
+        bang: m.bang,
+        baseCorners: corners
+      };
+    });
   const commitList = committedItems.map(it => {
     const label = getCommittedItemLabel(it);
     const prefix = it.mode === 'replace' ? '[位置修正]' : '[確定追加]';
@@ -1223,12 +1250,14 @@ document.getElementById('kmlFile').addEventListener('change', (e) => {
   reader.onload = (ev) => {
     rawKmlText = ev.target.result;
     committedItems = [];
+    deletedExistingStack = [];
     linkedRefMeta = null;
     lastClickedPmIndex = null;
     lastClickedPolyIdx = 0;
     editingExistingTarget = null;
     editingCommitId = null;
     updateCommitButtonLabel();
+    updateUndoDeleteButton();
     document.getElementById('lastClickedKmlName').textContent = '対象: 未選択';
     linkedRefLayer.clearLayers();
     updateLinkBadge();
@@ -1272,6 +1301,7 @@ function rebuildSnapTargets() {
   );
   placemarkMeta.forEach(m => {
     m.allPolys.forEach((pts, pIdx) => {
+      if (isExistingPolyDeleted(m.index, pIdx)) return;
       if (editingExistingTarget && editingExistingTarget.pmIndex === m.index && editingExistingTarget.polyIdx === pIdx) return;
       if (replacedSet.has(`${m.index}:${pIdx}`)) return;
       pts.forEach(p => existingVertices.push(p));
@@ -1286,6 +1316,100 @@ function rebuildSnapTargets() {
     for (let i = 0; i < 4; i++) existingSegments.push([pts[i], pts[(i + 1) % 4]]);
   });
 }
+
+function renderExistingLayer() {
+  existingLayer.clearLayers();
+  placemarkMeta.forEach(m => {
+    m.allPolys.forEach((pts, polyIdx) => {
+      if (isExistingPolyDeleted(m.index, polyIdx)) return;
+      const poly = L.polygon(pts.map(p => [p.lat, p.lon]), { color: '#e03131', weight: 1.4, fillOpacity: 0.05 });
+      poly.bindTooltip(`${m.name} (クリックで${isSingleDlMode() ? '単体KML DL' : '選択'})`, { sticky: true });
+      poly.on('click', (ev) => {
+        if (activeMode === 'manual_map') return;
+        L.DomEvent.stopPropagation(ev);
+        if (activeMode === 'google_maps') {
+          openGoogleMapsAt(ev.latlng.lat, ev.latlng.lng);
+          return;
+        }
+        if (activeMode === 'match_aspect') {
+          applyAspectRatioFromCorners(pts.slice(0, 4), m.name);
+          return;
+        }
+        lastClickedPmIndex = m.index;
+        lastClickedPolyIdx = polyIdx;
+        document.getElementById('lastClickedKmlName').textContent = `対象: ${m.name}`;
+        if (isSingleDlMode()) {
+          downloadSinglePlacemarkKml(m.index);
+        } else {
+          onKmlPolygonClicked(m.index);
+        }
+      });
+      existingLayer.addLayer(poly);
+    });
+  });
+}
+
+function updateUndoDeleteButton() {
+  const btn = document.getElementById('btnUndoDeleteExisting');
+  if (!btn) return;
+  const cnt = deletedExistingStack.length;
+  btn.textContent = `↩ 削除を戻す (${cnt})`;
+  btn.disabled = cnt === 0;
+}
+
+function deleteSelectedExistingPolygon() {
+  const meta = getTargetMeta();
+  if (!meta) return alert('削除したい既存ポリゴンを選択してください。');
+
+  let polyIdx = (lastClickedPmIndex === meta.index) ? lastClickedPolyIdx : 0;
+  if (isExistingPolyDeleted(meta.index, polyIdx) || !meta.allPolys[polyIdx]) {
+    polyIdx = meta.allPolys.findIndex((_, idx) => !isExistingPolyDeleted(meta.index, idx));
+  }
+  if (polyIdx === -1) return alert('この既存枠はすでに削除されています。');
+
+  deletedExistingStack.push({ pmIndex: meta.index, polyIdx, name: meta.name });
+
+  if (editingExistingTarget && editingExistingTarget.pmIndex === meta.index && editingExistingTarget.polyIdx === polyIdx) {
+    editingExistingTarget = null;
+    editingCommitId = null;
+    updateCommitButtonLabel();
+    currentPoints = [];
+    rebuildMarkers();
+  }
+  if (linkedRefMeta && linkedRefMeta.refKey === `kml:${meta.index}` && isPlacemarkFullyDeleted(meta)) {
+    linkedRefMeta = null;
+    linkedRefLayer.clearLayers();
+    updateLinkBadge();
+    drawPdfAnnotations();
+  }
+
+  renderExistingLayer();
+  rebuildSnapTargets();
+  populateKubuFilters();
+  syncLinkSearchUI('quick');
+  updateDropdown();
+  highlightTarget(false);
+  updateUndoDeleteButton();
+  updateExportAddedButtonLabel();
+}
+
+function undoDeleteExistingPolygon() {
+  if (deletedExistingStack.length === 0) return;
+  const restored = deletedExistingStack.pop();
+  renderExistingLayer();
+  rebuildSnapTargets();
+  populateKubuFilters();
+  syncLinkSearchUI('quick');
+  updateDropdown();
+  selectTargetPlacemark(restored.pmIndex, false);
+  lastClickedPmIndex = restored.pmIndex;
+  lastClickedPolyIdx = restored.polyIdx;
+  updateUndoDeleteButton();
+  updateExportAddedButtonLabel();
+}
+
+document.getElementById('btnDeleteExisting').addEventListener('click', deleteSelectedExistingPolygon);
+document.getElementById('btnUndoDeleteExisting').addEventListener('click', undoDeleteExistingPolygon);
 
 function parseBaseKml(fileName) {
   existingLayer.clearLayers(); targetHighlightLayer.clearLayers(); addedLayer.clearLayers();
@@ -1302,39 +1426,17 @@ function parseBaseKml(fileName) {
     for (let c = 0; c < coords.length; c++) {
       const pts = parseCoordText(coords[c].textContent);
       if (pts.length >= 4) {
-        const polyIdx = allPolys.length;
         if (!first) first = pts.slice(0, 4);
-        const poly = L.polygon(pts.map(p => [p.lat, p.lon]), { color: '#e03131', weight: 1.4, fillOpacity: 0.05 });
-        poly.bindTooltip(`${name} (クリックで${isSingleDlMode() ? '単体KML DL' : '選択'})`, { sticky: true });
-        poly.on('click', (ev) => {
-          if (activeMode === 'manual_map') return;
-          L.DomEvent.stopPropagation(ev);
-          if (activeMode === 'google_maps') {
-            openGoogleMapsAt(ev.latlng.lat, ev.latlng.lng);
-            return;
-          }
-          if (activeMode === 'match_aspect') {
-            applyAspectRatioFromCorners(pts.slice(0, 4), name);
-            return;
-          }
-          lastClickedPmIndex = i;
-          lastClickedPolyIdx = polyIdx;
-          document.getElementById('lastClickedKmlName').textContent = `対象: ${name}`;
-          if (isSingleDlMode()) {
-            downloadSinglePlacemarkKml(i);
-          } else {
-            onKmlPolygonClicked(i);
-          }
-        });
-        existingLayer.addLayer(poly);
         allPolys.push(pts);
       }
     }
     if (first) placemarkMeta.push({ index: i, name, kubu, bang, baseCorners: first, allPolys });
   }
 
+  renderExistingLayer();
   rebuildSnapTargets();
   populateKubuFilters();
+  updateUndoDeleteButton();
 
   const pdfInput = document.getElementById('pdfFile');
   if (pdfInput.files && pdfInput.files[0]) autoMatchKubuFromPdfName(pdfInput.files[0].name);
@@ -1432,10 +1534,11 @@ function updateDropdown() {
   const sel = document.getElementById('targetPlacemark');
   const prev = sel.value;
   sel.innerHTML = '';
-  const list = placemarkMeta.filter(m => terms.every(t => m.name.toLowerCase().includes(t)));
+  const list = placemarkMeta.filter(m => !isPlacemarkFullyDeleted(m) && terms.every(t => m.name.toLowerCase().includes(t)));
   list.forEach(m => { const o = document.createElement('option'); o.value = m.index; o.textContent = m.name; sel.appendChild(o); });
   if (list.some(m => String(m.index) === String(prev))) sel.value = prev;
   else if (list.length > 0) { sel.value = list[0].index; onTargetPlacemarkChanged(false); }
+  else { targetHighlightLayer.clearLayers(); updateExportAddedButtonLabel(); }
 }
 document.getElementById('searchFilter').addEventListener('input', updateDropdown);
 document.getElementById('targetPlacemark').addEventListener('change', () => onTargetPlacemarkChanged(false));
@@ -1465,7 +1568,8 @@ function highlightTarget(zoom) {
   targetHighlightLayer.clearLayers();
   const meta = getTargetMeta();
   if (!meta) return;
-  meta.allPolys.forEach(pts => {
+  meta.allPolys.forEach((pts, pIdx) => {
+    if (isExistingPolyDeleted(meta.index, pIdx)) return;
     L.polygon(pts.map(p => [p.lat, p.lon]), { color: '#f59f00', weight: 2.5, dashArray: '6,4', fillOpacity: 0.08, interactive: false }).addTo(targetHighlightLayer);
   });
   if (zoom && targetHighlightLayer.getLayers().length > 0) map.fitBounds(targetHighlightLayer.getBounds().pad(0.8));
@@ -2825,15 +2929,15 @@ document.getElementById('btnExportSingleWithAdded').addEventListener('click', ()
   exportSingleExistingWithAddedKml(baseMeta, selectedItems);
 });
 
-// B. 全体（元KML＋追加・修正枠）のKMLをダウンロード
+// B. 全体（元KML＋追加・修正枠、削除済みを除外）のKMLをダウンロード
 document.getElementById('btnExport').addEventListener('click', () => {
   if (!rawKmlText) return alert('KMLが未読込です。');
   const doc = new DOMParser().parseFromString(rawKmlText, "text/xml");
   const ns = doc.documentElement.namespaceURI || "http://www.opengis.net/kml/2.2";
-  const pms = doc.getElementsByTagName('Placemark');
+  const origPms = Array.from(doc.getElementsByTagName('Placemark'));
 
   committedItems.forEach(item => {
-    const targetPm = pms[item.pmIndex];
+    const targetPm = origPms[item.pmIndex];
     if (!targetPm) return;
 
     if (item.mode === 'replace') {
@@ -2850,6 +2954,27 @@ document.getElementById('btnExport').addEventListener('click', () => {
       const cl = targetPm.cloneNode(true);
       applyNewIdentityToPlacemark(cl, doc, ns, item.finalName, item.newKubu, item.newBang, polyEl);
       targetPm.parentNode.appendChild(cl);
+    }
+  });
+
+  // 削除された既存ポリゴンを出力KMLから除去
+  const deletedByPm = new Map();
+  deletedExistingStack.forEach(d => {
+    if (!deletedByPm.has(d.pmIndex)) deletedByPm.set(d.pmIndex, new Set());
+    deletedByPm.get(d.pmIndex).add(d.polyIdx);
+  });
+  deletedByPm.forEach((polyIdxSet, pmIdx) => {
+    const targetPm = origPms[pmIdx];
+    if (!targetPm || !targetPm.parentNode) return;
+    const polys = Array.from(targetPm.getElementsByTagName('Polygon'));
+    if (polys.length === 0 || polyIdxSet.size >= polys.length) {
+      targetPm.parentNode.removeChild(targetPm);
+    } else {
+      Array.from(polyIdxSet)
+        .sort((a, b) => b - a)
+        .forEach(idx => {
+          if (polys[idx] && polys[idx].parentNode) polys[idx].parentNode.removeChild(polys[idx]);
+        });
     }
   });
 
