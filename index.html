@@ -327,6 +327,23 @@
         <button class="std btn-primary" id="btnApplyCustomSize" style="flex:1;" title="現在の枠を指定サイズへ変更（未配置時は地図中央に新規配置）">サイズ設定</button>
       </div>
     </div>
+    <div style="margin-top:5px; background:#f8f9fb; border:1px solid #dee2e6; border-radius:4px; padding:5px 6px;">
+      <div style="font-size:11px; font-weight:bold; color:#333; margin-bottom:3px;">縦・横の平行移動:</div>
+      <div class="row" style="margin-bottom:4px; gap:3px;">
+        <span style="font-size:11px; white-space:nowrap;">移動幅(m)</span>
+        <input type="number" id="nudgeStepM" value="10" min="0.1" step="1" style="width:54px; flex:none;" />
+        <button class="std" id="btnMoveLeft" style="flex:1; padding:3px 2px;" title="左（横方向）へ平行移動">← 左</button>
+        <button class="std" id="btnMoveUp" style="flex:1; padding:3px 2px;" title="上（縦方向）へ平行移動">↑ 上</button>
+        <button class="std" id="btnMoveDown" style="flex:1; padding:3px 2px;" title="下（縦方向）へ平行移動">↓ 下</button>
+        <button class="std" id="btnMoveRight" style="flex:1; padding:3px 2px;" title="右（横方向）へ平行移動">→ 右</button>
+      </div>
+      <div class="row" style="margin-bottom:0; gap:3px;">
+        <span style="font-size:10.5px; color:#555; white-space:nowrap;">✚ドラッグ軸:</span>
+        <button class="std btn-primary" id="btnAxisFree" style="flex:1; padding:2px 4px; font-size:10.5px;">自由</button>
+        <button class="std" id="btnAxisV" style="flex:1; padding:2px 4px; font-size:10.5px;">縦のみ ↕</button>
+        <button class="std" id="btnAxisH" style="flex:1; padding:2px 4px; font-size:10.5px;">横のみ ↔</button>
+      </div>
+    </div>
     <div class="hint" style="margin-top:3px;">※辺上の「3-4」等のハンドルをドラッグすると、2頂点同時に辺ごと移動できます。</div>
     <div id="validationBox" class="hint" style="margin-top:5px;">別枠を投影または4隅を指定すると自動検証します。</div>
   </div>
@@ -417,6 +434,7 @@ let baseGridAngleRad = 0;
 let vertexMarkers = [];
 let edgeMarkers = [];
 let centerMarker = null;
+let dragAxisLock = 'free';
 let previewPoly = null;
 let committedItems = [];
 let commitSeq = 1;
@@ -1809,6 +1827,46 @@ document.getElementById('btnApplyCustomSize').addEventListener('click', () => {
   });
 });
 
+function getPolygonAxesXY(ptsXY) {
+  const ex = ptsXY[1].x - ptsXY[0].x, ey = ptsXY[1].y - ptsXY[0].y;
+  const eLen = Math.hypot(ex, ey) || 1;
+  const eHat = { x: ex / eLen, y: ey / eLen };
+  const nx = ptsXY[0].x - ptsXY[3].x, ny = ptsXY[0].y - ptsXY[3].y;
+  const nLen = Math.hypot(nx, ny) || 1;
+  const nHat = { x: nx / nLen, y: ny / nLen };
+  return { eHat, nHat };
+}
+
+function nudgeCurrentPolygon(dirX, dirY) {
+  if (currentPoints.length !== 4) return alert('先に4隅を配置してから移動してください。');
+  const stepM = parseFloat(document.getElementById('nudgeStepM').value);
+  if (!(stepM > 0)) return alert('移動幅(m)には正の数値を入力してください。');
+
+  const ptsXY = currentPoints.map(p => toXY(p.lon, p.lat));
+  const { eHat, nHat } = getPolygonAxesXY(ptsXY);
+  const dx = dirX * stepM * eHat.x + dirY * stepM * nHat.x;
+  const dy = dirX * stepM * eHat.y + dirY * stepM * nHat.y;
+
+  currentPoints = ptsXY.map(p => toLonLat(p.x + dx, p.y + dy));
+  rebuildMarkers();
+}
+
+function setDragAxisLock(axis) {
+  dragAxisLock = axis;
+  const mapBtns = { free: 'btnAxisFree', vertical: 'btnAxisV', horizontal: 'btnAxisH' };
+  Object.entries(mapBtns).forEach(([k, id]) => {
+    document.getElementById(id)?.classList.toggle('btn-primary', k === axis);
+  });
+}
+
+document.getElementById('btnMoveLeft').addEventListener('click', () => nudgeCurrentPolygon(-1, 0));
+document.getElementById('btnMoveRight').addEventListener('click', () => nudgeCurrentPolygon(1, 0));
+document.getElementById('btnMoveUp').addEventListener('click', () => nudgeCurrentPolygon(0, 1));
+document.getElementById('btnMoveDown').addEventListener('click', () => nudgeCurrentPolygon(0, -1));
+document.getElementById('btnAxisFree').addEventListener('click', () => setDragAxisLock('free'));
+document.getElementById('btnAxisV').addEventListener('click', () => setDragAxisLock('vertical'));
+document.getElementById('btnAxisH').addEventListener('click', () => setDragAxisLock('horizontal'));
+
 document.getElementById('btnMatchAspect').addEventListener('click', () => {
   if (activeMode === 'match_aspect') {
     setMode(null);
@@ -1890,14 +1948,24 @@ function rebuildMarkers() {
     const cIcon = L.divIcon({ className: 'center-handle', html: '✚', iconSize: [20, 20], iconAnchor: [10, 10] });
     centerMarker = L.marker([cLat, cLon], { draggable: true, icon: cIcon, zIndexOffset: 300 }).addTo(map);
 
-    let dragStartCenterXY = null, dragStartPtsXY = null;
+    let dragStartCenterXY = null, dragStartPtsXY = null, dragAxes = null;
     centerMarker.on('dragstart', (ev) => {
       dragStartCenterXY = toXY(ev.target.getLatLng().lng, ev.target.getLatLng().lat);
       dragStartPtsXY = currentPoints.map(p => toXY(p.lon, p.lat));
+      dragAxes = getPolygonAxesXY(dragStartPtsXY);
     });
     centerMarker.on('drag', (ev) => {
       const rawCenterXY = toXY(ev.target.getLatLng().lng, ev.target.getLatLng().lat);
-      const dx = rawCenterXY.x - dragStartCenterXY.x, dy = rawCenterXY.y - dragStartCenterXY.y;
+      let dx = rawCenterXY.x - dragStartCenterXY.x, dy = rawCenterXY.y - dragStartCenterXY.y;
+      if (dragAxisLock === 'horizontal' && dragAxes) {
+        const proj = dx * dragAxes.eHat.x + dy * dragAxes.eHat.y;
+        dx = proj * dragAxes.eHat.x;
+        dy = proj * dragAxes.eHat.y;
+      } else if (dragAxisLock === 'vertical' && dragAxes) {
+        const proj = dx * dragAxes.nHat.x + dy * dragAxes.nHat.y;
+        dx = proj * dragAxes.nHat.x;
+        dy = proj * dragAxes.nHat.y;
+      }
       const rawCand = dragStartPtsXY.map(xy => toLonLat(xy.x + dx, xy.y + dy));
       const snapRes = snapPolygonTranslation(rawCand);
       currentPoints = snapRes.points;
