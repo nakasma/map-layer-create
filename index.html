@@ -2423,17 +2423,10 @@ function replacePolygonCoordsInPlacemark(pmEl, doc, ns, polyIdx, pts) {
   else pmEl.appendChild(polyEl);
 }
 
-function buildAddedOnlyFilename(targetItems) {
-  if (targetItems.length === 1) {
-    const item = targetItems[0];
-    const label = sanitizeFilenamePart(getCommittedItemLabel(item));
-    return item.mode === 'replace' ? `${label}_修正.kml` : `${label}_追加.kml`;
-  }
-  const base = sanitizeFilenamePart(sourceKmlBaseName);
-  if (targetItems.length === committedItems.length) {
-    return `${base}_追加枠のみ.kml`;
-  }
-  return `${base}_追加枠_選択${targetItems.length}件.kml`;
+function buildAddedOnlyFilename(targetItems, filenameItemOverride = null) {
+  const item = filenameItemOverride || targetItems[0];
+  const label = sanitizeFilenamePart(getCommittedItemLabel(item));
+  return item.mode === 'replace' ? `${label}_修正.kml` : `${label}_追加.kml`;
 }
 
 function resolveSourcePlacemark(item, srcPms) {
@@ -2448,7 +2441,7 @@ function resolveSourcePlacemark(item, srcPms) {
   return srcPms[0] || null;
 }
 
-function exportAddedItemsKml(targetItems) {
+function exportAddedItemsKml(targetItems, filenameItemOverride = null) {
   const baseKmlText = rawKmlText || importedTemplateKmlText;
   if (!baseKmlText) return alert('KMLが未読込です。');
   if (!targetItems || targetItems.length === 0) return alert('出力対象の追加枠が選択されていません。');
@@ -2506,7 +2499,7 @@ function exportAddedItemsKml(targetItems) {
     }
   });
 
-  downloadXmlDoc(outDoc, buildAddedOnlyFilename(targetItems));
+  downloadXmlDoc(outDoc, buildAddedOnlyFilename(targetItems, filenameItemOverride));
 }
 
 // A. 選択した確定済み追加枠のみのKMLをダウンロード
@@ -2515,7 +2508,7 @@ document.getElementById('btnExportAddedOnly').addEventListener('click', () => {
   if (committedItems.length === 0) return alert('確定済みの追加枠がまだありません。');
   const selectedItems = committedItems.filter(it => it.selected !== false);
   if (selectedItems.length === 0) return alert('出力したい追加枠にチェックを入れてください。');
-  exportAddedItemsKml(selectedItems);
+  exportAddedItemsKml(selectedItems, committedItems[0]);
 });
 
 function buildSingleWithAddedFilename(baseMeta, targetItems) {
